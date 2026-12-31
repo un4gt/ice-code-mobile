@@ -37,7 +37,6 @@ class AppPreferences extends ChangeNotifier {
 
   static const _kProjectSortByName = 'ice.pref.projectSortByName';
   static const _kShowRowMonogram = 'ice.pref.showRowMonogram';
-  static const _kShowRowEnvBadge = 'ice.pref.showRowEnvBadge';
   static const _kShowRowProviderIcon = 'ice.pref.showRowProviderIcon';
 
   static const _kDefaultFollowUpSteer = 'ice.pref.defaultFollowUpSteer';
@@ -81,7 +80,6 @@ class AppPreferences extends ChangeNotifier {
 
   bool _projectSortByName = false;
   bool _showRowMonogram = true;
-  bool _showRowEnvBadge = true;
   bool _showRowProviderIcon = true;
 
   bool _defaultFollowUpSteer = false;
@@ -126,7 +124,6 @@ class AppPreferences extends ChangeNotifier {
 
   bool get projectSortByName => _projectSortByName;
   bool get showRowMonogram => _showRowMonogram;
-  bool get showRowEnvBadge => _showRowEnvBadge;
   bool get showRowProviderIcon => _showRowProviderIcon;
 
   bool get defaultFollowUpSteer => _defaultFollowUpSteer;
@@ -193,7 +190,6 @@ class AppPreferences extends ChangeNotifier {
 
       _projectSortByName = prefs.getBool(_kProjectSortByName) ?? false;
       _showRowMonogram = prefs.getBool(_kShowRowMonogram) ?? true;
-      _showRowEnvBadge = prefs.getBool(_kShowRowEnvBadge) ?? true;
       _showRowProviderIcon = prefs.getBool(_kShowRowProviderIcon) ?? true;
 
       _defaultFollowUpSteer = prefs.getBool(_kDefaultFollowUpSteer) ?? false;
@@ -400,13 +396,6 @@ class AppPreferences extends ChangeNotifier {
     _showRowMonogram = v;
     notifyListeners();
     await _saveBool(_kShowRowMonogram, v);
-  }
-
-  Future<void> setShowRowEnvBadge(bool v) async {
-    if (_showRowEnvBadge == v) return;
-    _showRowEnvBadge = v;
-    notifyListeners();
-    await _saveBool(_kShowRowEnvBadge, v);
   }
 
   Future<void> setShowRowProviderIcon(bool v) async {

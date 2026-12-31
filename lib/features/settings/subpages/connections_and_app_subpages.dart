@@ -627,7 +627,7 @@ class ThreadRowsSubpage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([connection, connection.preferences]),
+      listenable: connection.preferences,
       builder: (context, _) {
         final strings = IceStrings.of(context);
         final isEn = strings.isEn;
@@ -686,12 +686,6 @@ class ThreadRowsSubpage extends StatelessWidget {
                   onChanged: prefs.setShowRowMonogram,
                 ),
                 SettingsSwitchTile(
-                  icon: Icons.computer_outlined,
-                  title: isEn ? 'Environment badge' : '运行环境标识',
-                  value: prefs.showRowEnvBadge,
-                  onChanged: prefs.setShowRowEnvBadge,
-                ),
-                SettingsSwitchTile(
                   icon: Icons.auto_awesome_outlined,
                   title: isEn ? 'Provider icon' : '提供方图标',
                   value: prefs.showRowProviderIcon,
@@ -701,16 +695,7 @@ class ThreadRowsSubpage extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             SettingsGroupLabel(isEn ? 'Preview' : '预览'),
-            SettingsGroupCard(
-              children: [
-                _ThreadRowPreview(
-                  prefs: prefs,
-                  environment:
-                      connection.environments?.selectedDisplayLabel ??
-                      'Windows',
-                ),
-              ],
-            ),
+            SettingsGroupCard(children: [_ThreadRowPreview(prefs: prefs)]),
           ],
         );
       },
@@ -719,10 +704,9 @@ class ThreadRowsSubpage extends StatelessWidget {
 }
 
 class _ThreadRowPreview extends StatelessWidget {
-  const _ThreadRowPreview({required this.prefs, required this.environment});
+  const _ThreadRowPreview({required this.prefs});
 
   final AppPreferences prefs;
-  final String environment;
 
   @override
   Widget build(BuildContext context) {
@@ -761,34 +745,11 @@ class _ThreadRowPreview extends StatelessWidget {
                 const SizedBox(width: 6),
               ],
               Expanded(
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        project,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: metadata,
-                      ),
-                    ),
-                    if (prefs.showRowEnvBadge) ...[
-                      Text(' · ', style: metadata),
-                      Icon(
-                        _environmentIcon(environment),
-                        size: 12,
-                        color: shell.muted,
-                      ),
-                      const SizedBox(width: 3),
-                      Flexible(
-                        child: Text(
-                          environment,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: metadata,
-                        ),
-                      ),
-                    ],
-                  ],
+                child: Text(
+                  project,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: metadata,
                 ),
               ),
               if (prefs.showRowProviderIcon) ...[

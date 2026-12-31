@@ -620,7 +620,6 @@ class _ThreadInboxViewState extends State<ThreadInboxView> {
     final workingExpanded = workspace.workingSectionExpanded || searching;
     final settledExpanded = workspace.settledShelfExpanded || searching;
     final snoozedExpanded = workspace.snoozedShelfExpanded || searching;
-    final envLabel = widget.connection.environments?.selectedDisplayLabel;
 
     final items = <Object>[];
 
@@ -756,9 +755,7 @@ class _ThreadInboxViewState extends State<ThreadInboxView> {
           row: row,
           now: now,
           selected: selected,
-          environmentLabel: envLabel,
           showMonogram: prefs.showRowMonogram,
-          showEnvBadge: prefs.showRowEnvBadge,
           showProviderIcon: prefs.showRowProviderIcon,
           onTap: () =>
               _open(row.thread.id, messageId: row.searchMatch?.messageId),
@@ -1024,13 +1021,6 @@ class _WorkingHaloDot extends StatelessWidget {
   }
 }
 
-String _shortEnvironmentTag(String? raw) {
-  if (raw == null || raw.trim().isEmpty) return '';
-  final trimmed = raw.trim();
-  if (trimmed.toLowerCase().startsWith('wsl')) return 'WSL';
-  return trimmed;
-}
-
 class _InboxRowCard extends StatelessWidget {
   const _InboxRowCard({
     super.key,
@@ -1038,9 +1028,7 @@ class _InboxRowCard extends StatelessWidget {
     required this.now,
     required this.selected,
     required this.onTap,
-    this.environmentLabel,
     this.showMonogram = true,
-    this.showEnvBadge = true,
     this.showProviderIcon = true,
     this.onLongPress,
   });
@@ -1048,9 +1036,7 @@ class _InboxRowCard extends StatelessWidget {
   final InboxThreadRow row;
   final DateTime now;
   final bool selected;
-  final String? environmentLabel;
   final bool showMonogram;
-  final bool showEnvBadge;
   final bool showProviderIcon;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
@@ -1069,8 +1055,6 @@ class _InboxRowCard extends StatelessWidget {
     );
     final workingColor =
         dark ? const Color(0xFFF59E0B) : const Color(0xFFC25E28);
-    final envTag = _shortEnvironmentTag(environmentLabel);
-    final isWsl = envTag == 'WSL';
 
     Widget buildTrailingStatus() {
       switch (row.visualStatus) {
@@ -1259,7 +1243,7 @@ class _InboxRowCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 5),
-                // Line 2: [Monogram] project-name · [Env] + Provider Brand Glyph
+                // Line 2: Project and provider
                 Row(
                   children: [
                     if (showMonogram) ...[
@@ -1270,50 +1254,15 @@ class _InboxRowCard extends StatelessWidget {
                       const SizedBox(width: 6),
                     ],
                     Expanded(
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              row.project.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: shell.muted,
-                                height: 1.2,
-                              ),
-                            ),
-                          ),
-                          if (showEnvBadge && envTag.isNotEmpty) ...[
-                            Text(
-                              ' · ',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: shell.muted.withValues(alpha: 0.75),
-                              ),
-                            ),
-                            Icon(
-                              isWsl
-                                  ? Icons.terminal_rounded
-                                  : Icons.desktop_windows_outlined,
-                              size: 12,
-                              color: shell.muted.withValues(alpha: 0.85),
-                            ),
-                            const SizedBox(width: 3),
-                            Flexible(
-                              child: Text(
-                                envTag,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: shell.muted,
-                                  height: 1.2,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                      child: Text(
+                        row.project.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: shell.muted,
+                          height: 1.2,
+                        ),
                       ),
                     ),
                     if (showProviderIcon) ...[

@@ -138,7 +138,7 @@ enum SettingsCategory {
       _ChildKeywordEntry(
         en: 'Thread row metadata',
         zh: '会话行元信息展示',
-        keywords: 'monogram environment provider icon 项目缩写 环境图标',
+        keywords: 'monogram provider icon 项目缩写 提供方图标',
       ),
     ],
     SettingsCategory.chat => const [
