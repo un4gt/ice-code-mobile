@@ -1,0 +1,36 @@
+name: ice_code_mobile
+description: ICE Code Mobile 远程协作客户端（查看进度、处理审批与问答、继续对话与代码审阅）
+publish_to: none
+version: 0.2.0+2
+
+environment:
+  sdk: ^3.12.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_secure_storage: ^11.2.0
+  sqflite: ^2.4.5
+  path: ^1.9.1
+  cryptography: ^2.9.0
+  file_picker: ^13.6.3
+  markdown: ^7.3.1
+  mobile_scanner: ^7.5.1
+  shared_preferences: ^2.5.6
+  flutter_svg: ^2.6.0
+  re_highlight: 0.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/ice.png
+    - assets/providers/

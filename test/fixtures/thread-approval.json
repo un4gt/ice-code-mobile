@@ -1,0 +1,469 @@
+{
+  "_tag": "Chunk",
+  "requestId": "thread",
+  "values": [
+    {
+      "snapshotSequence": 11,
+      "projection": {
+        "thread": {
+          "id": "30037257-3d76-44ae-be38-be85fe97aa85",
+          "projectId": "7dfceed8-ac11-4513-a8b5-d8238d17f649",
+          "title": "please ask approval",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "fixture",
+            "options": []
+          },
+          "providerInstanceId": "codex",
+          "runtimeMode": "approval-required",
+          "interactionMode": "default"
+        },
+        "iceInheritedRunCount": 0,
+        "iceSubagents": [],
+        "runs": [
+          {
+            "id": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "ordinal": 1,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "fixture",
+              "options": []
+            },
+            "runtimeMode": "approval-required",
+            "interactionMode": "default",
+            "error": null,
+            "providerThreadId": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+            "providerTurnId": "0e36d433-5898-4040-9b8b-c55abee691b1",
+            "userMessageId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "rootNodeId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "activeAttemptId": "attempt:13143870-9aaf-48c8-8275-b8a3233c619b",
+            "status": "running",
+            "queuePosition": null,
+            "queueHeld": false,
+            "iceContextUsage": null,
+            "iceEditablePrompt": false,
+            "iceCanRollback": false,
+            "requestedAt": "2026-12-27T19:28:51.3515776Z",
+            "startedAt": "2026-12-27T19:28:51.4080442Z",
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        ],
+        "messages": [
+          {
+            "id": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "nodeId": null,
+            "role": "user",
+            "text": "please ask approval",
+            "attachments": [],
+            "createdBy": "user",
+            "creationSource": "web",
+            "streaming": false,
+            "createdAt": "2026-12-27T19:28:51.3515776Z",
+            "updatedAt": "2026-12-27T19:28:51.3515776Z"
+          },
+          {
+            "id": "6307642c-c014-429d-988d-cfb21a15391f",
+            "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "nodeId": null,
+            "role": "assistant",
+            "text": "正在等待确认。",
+            "attachments": [],
+            "createdBy": "agent",
+            "creationSource": "provider",
+            "streaming": true,
+            "createdAt": "2026-12-27T19:28:51.4099662Z",
+            "updatedAt": "2026-12-27T19:28:51.4099662Z"
+          }
+        ],
+        "turnItems": [
+          {
+            "id": "message:30037257-3d76-44ae-be38-be85fe97aa85",
+            "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "nodeId": null,
+            "providerThreadId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 0,
+            "status": "completed",
+            "title": null,
+            "type": "user_message",
+            "messageId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "text": "please ask approval",
+            "attachments": [],
+            "startedAt": "2026-12-27T19:28:51.3515776Z",
+            "completedAt": "2026-12-27T19:28:51.3515776Z",
+            "updatedAt": "2026-12-27T19:28:51.3515776Z",
+            "inputIntent": "turn_start",
+            "createdBy": "user",
+            "creationSource": "web"
+          },
+          {
+            "id": "message:6307642c-c014-429d-988d-cfb21a15391f",
+            "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "nodeId": null,
+            "providerThreadId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1,
+            "status": "running",
+            "title": null,
+            "type": "assistant_message",
+            "messageId": "6307642c-c014-429d-988d-cfb21a15391f",
+            "text": "正在等待确认。",
+            "attachments": [],
+            "startedAt": "2026-12-27T19:28:51.4099662Z",
+            "completedAt": null,
+            "updatedAt": "2026-12-27T19:28:51.4099662Z",
+            "streaming": true
+          },
+          {
+            "id": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+            "nodeId": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+            "requestId": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+            "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "providerThreadId": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+            "providerTurnId": "0e36d433-5898-4040-9b8b-c55abee691b1",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2,
+            "status": "waiting",
+            "title": null,
+            "startedAt": "2026-12-27T19:28:51.4100577Z",
+            "completedAt": null,
+            "updatedAt": "2026-12-27T19:28:51.4100577Z",
+            "type": "approval_request",
+            "requestKind": "command",
+            "options": [
+              {
+                "decision": "accept",
+                "label": "Allow once"
+              },
+              {
+                "decision": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "fixture"
+          }
+        ],
+        "visibleTurnItems": [
+          {
+            "position": 0,
+            "visibility": "local",
+            "sourceThreadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "sourceItemId": "message:30037257-3d76-44ae-be38-be85fe97aa85",
+            "item": {
+              "id": "message:30037257-3d76-44ae-be38-be85fe97aa85",
+              "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+              "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+              "nodeId": null,
+              "providerThreadId": null,
+              "providerTurnId": null,
+              "nativeItemRef": null,
+              "parentItemId": null,
+              "ordinal": 0,
+              "status": "completed",
+              "title": null,
+              "type": "user_message",
+              "messageId": "30037257-3d76-44ae-be38-be85fe97aa85",
+              "text": "please ask approval",
+              "attachments": [],
+              "startedAt": "2026-12-27T19:28:51.3515776Z",
+              "completedAt": "2026-12-27T19:28:51.3515776Z",
+              "updatedAt": "2026-12-27T19:28:51.3515776Z",
+              "inputIntent": "turn_start",
+              "createdBy": "user",
+              "creationSource": "web"
+            }
+          },
+          {
+            "position": 1,
+            "visibility": "local",
+            "sourceThreadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "sourceItemId": "message:6307642c-c014-429d-988d-cfb21a15391f",
+            "item": {
+              "id": "message:6307642c-c014-429d-988d-cfb21a15391f",
+              "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+              "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+              "nodeId": null,
+              "providerThreadId": null,
+              "providerTurnId": null,
+              "nativeItemRef": null,
+              "parentItemId": null,
+              "ordinal": 1,
+              "status": "running",
+              "title": null,
+              "type": "assistant_message",
+              "messageId": "6307642c-c014-429d-988d-cfb21a15391f",
+              "text": "正在等待确认。",
+              "attachments": [],
+              "startedAt": "2026-12-27T19:28:51.4099662Z",
+              "completedAt": null,
+              "updatedAt": "2026-12-27T19:28:51.4099662Z",
+              "streaming": true
+            }
+          },
+          {
+            "position": 2,
+            "visibility": "local",
+            "sourceThreadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "sourceItemId": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+            "item": {
+              "id": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+              "nodeId": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+              "requestId": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+              "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+              "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+              "providerThreadId": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+              "providerTurnId": "0e36d433-5898-4040-9b8b-c55abee691b1",
+              "nativeItemRef": null,
+              "parentItemId": null,
+              "ordinal": 2,
+              "status": "waiting",
+              "title": null,
+              "startedAt": "2026-12-27T19:28:51.4100577Z",
+              "completedAt": null,
+              "updatedAt": "2026-12-27T19:28:51.4100577Z",
+              "type": "approval_request",
+              "requestKind": "command",
+              "options": [
+                {
+                  "decision": "accept",
+                  "label": "Allow once"
+                },
+                {
+                  "decision": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "fixture"
+            }
+          }
+        ],
+        "attempts": [
+          {
+            "id": "attempt:13143870-9aaf-48c8-8275-b8a3233c619b",
+            "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "attemptOrdinal": 1,
+            "rootNodeId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "providerInstanceId": "codex",
+            "providerThreadId": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+            "providerTurnId": "0e36d433-5898-4040-9b8b-c55abee691b1",
+            "reason": "initial",
+            "status": "running",
+            "startedAt": "2026-12-27T19:28:51.4080442Z",
+            "completedAt": null
+          }
+        ],
+        "nodes": [
+          {
+            "id": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "threadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "runId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "parentNodeId": null,
+            "rootNodeId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "kind": "root_turn",
+            "status": "running",
+            "countsForRun": true,
+            "providerThreadId": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+            "providerTurnId": "0e36d433-5898-4040-9b8b-c55abee691b1",
+            "nativeItemRef": null,
+            "runtimeRequestId": null,
+            "checkpointScopeId": null,
+            "startedAt": "2026-12-27T19:28:51.4080442Z",
+            "completedAt": null
+          }
+        ],
+        "subagents": [],
+        "providerSessions": [
+          {
+            "id": "session:13143870-9aaf-48c8-8275-b8a3233c619b",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "status": "running",
+            "cwd": "/fixture/project",
+            "model": "fixture",
+            "capabilities": {
+              "sessions": {
+                "supportsMultipleProviderThreadsPerSession": false,
+                "supportsModelSwitchInSession": true,
+                "supportsProviderSwitchingViaHandoff": false,
+                "supportsRuntimeModeSwitchInSession": true,
+                "pendingRequestsSurviveRestart": false
+              },
+              "threads": {
+                "canCreateEmptyThread": false,
+                "canReadThreadSnapshot": false,
+                "canRollbackThread": false,
+                "canForkThread": true,
+                "canForkFromTurn": true,
+                "canForkFromSubagentThread": false,
+                "exposesNativeThreadId": true
+              },
+              "turns": {
+                "exposesNativeTurnId": true,
+                "emitsTurnStarted": true,
+                "emitsTurnCompleted": true,
+                "supportsInterrupt": true,
+                "supportsActiveSteering": true,
+                "activeSteeringDuringCompaction": true,
+                "supportsSteeringByInterruptRestart": false,
+                "supportsQueuedMessages": true,
+                "terminalStatusQuality": "strong"
+              },
+              "streaming": {
+                "streamsAssistantText": true,
+                "streamsReasoning": true,
+                "streamsToolOutput": true,
+                "streamsPlanText": false,
+                "emitsMessageCompleted": true
+              },
+              "tools": {
+                "exposesToolItemIds": true,
+                "emitsToolStarted": true,
+                "emitsToolCompleted": true,
+                "emitsToolOutput": true,
+                "supportsMcpTools": true,
+                "supportsDynamicToolCallbacks": false
+              },
+              "approvals": {
+                "supportsCommandApproval": true,
+                "supportsFileReadApproval": false,
+                "supportsFileChangeApproval": true,
+                "supportsApplyPatchApproval": true,
+                "approvalsHaveNativeRequestIds": true,
+                "approvalCallbacksAreLiveOnly": true,
+                "approvalsCanOriginateFromSubagents": false
+              },
+              "planning": {
+                "emitsPlanUpdated": true,
+                "emitsTodoList": false,
+                "emitsProposedPlan": false,
+                "supportsStructuredQuestions": true,
+                "planDeltasHaveItemIds": false
+              },
+              "subagents": {
+                "supportsSubagents": true,
+                "exposesSubagentThreadIds": true,
+                "emitsSubagentLifecycle": true,
+                "canWaitForSubagents": false,
+                "canCloseSubagents": false,
+                "canForkSubagentThread": false
+              },
+              "context": {
+                "acceptsSystemContext": false,
+                "acceptsDeveloperContext": false,
+                "acceptsSyntheticUserContext": true,
+                "canGenerateSummaries": false,
+                "canConsumeHandoffSummaries": false,
+                "supportsDeltaHandoff": false,
+                "supportsFullThreadHandoff": false,
+                "maxRecommendedHandoffChars": null
+              },
+              "checkpointing": {
+                "appCanCheckpointFilesystem": false,
+                "supportsNestedCheckpointScopes": false,
+                "providerCanRollbackConversation": false,
+                "providerRollbackReturnsSnapshot": false,
+                "providerCanReadConversationSnapshot": false
+              },
+              "identity": {
+                "nativeThreadIds": "strong",
+                "nativeTurnIds": "strong",
+                "nativeItemIds": "none",
+                "nativeRequestIds": "none"
+              },
+              "runtimePolicy": {
+                "enforcement": "native"
+              }
+            },
+            "createdAt": "2026-12-27T19:28:51.3515776Z",
+            "updatedAt": "2026-12-27T19:28:51.4100675Z",
+            "lastError": null
+          }
+        ],
+        "providerThreads": [
+          {
+            "id": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": "session:13143870-9aaf-48c8-8275-b8a3233c619b",
+            "appThreadId": "30037257-3d76-44ae-be38-be85fe97aa85",
+            "ownerNodeId": null,
+            "nativeConversationHeadRef": null,
+            "nativeThreadRef": {
+              "driver": "codex",
+              "nativeId": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+              "strength": "strong"
+            },
+            "status": "active",
+            "firstRunOrdinal": null,
+            "lastRunOrdinal": 1,
+            "handoffIds": [],
+            "supportsManualCompaction": true,
+            "contextCompacted": false,
+            "contextUsage": null,
+            "forkedFrom": null,
+            "createdAt": "2026-12-27T19:28:51.3515446Z",
+            "updatedAt": "2026-12-27T19:28:51.4100675Z"
+          }
+        ],
+        "providerTurns": [
+          {
+            "id": "0e36d433-5898-4040-9b8b-c55abee691b1",
+            "providerThreadId": "1d0b481d-ddd6-4d82-baa6-d9d24b90e595",
+            "nodeId": "13143870-9aaf-48c8-8275-b8a3233c619b",
+            "runAttemptId": "attempt:13143870-9aaf-48c8-8275-b8a3233c619b",
+            "nativeTurnRef": {
+              "driver": "codex",
+              "nativeId": "0e36d433-5898-4040-9b8b-c55abee691b1",
+              "strength": "strong"
+            },
+            "ordinal": 1,
+            "status": "running",
+            "startedAt": "2026-12-27T19:28:51.4080442Z",
+            "completedAt": null
+          }
+        ],
+        "runtimeRequests": [
+          {
+            "id": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+            "nodeId": "ddc199a2-f3c7-476e-a102-b819d341d1c7",
+            "providerTurnId": "0e36d433-5898-4040-9b8b-c55abee691b1",
+            "nativeRequestRef": null,
+            "kind": "command",
+            "status": "pending",
+            "responseCapability": {
+              "type": "live",
+              "providerSessionId": "13143870-9aaf-48c8-8275-b8a3233c619b"
+            },
+            "createdAt": "2026-12-27T19:28:51.4100577Z",
+            "resolvedAt": null
+          }
+        ],
+        "plans": [],
+        "checkpointScopes": [],
+        "checkpoints": [],
+        "contextHandoffs": [],
+        "contextTransfers": [],
+        "updatedAt": "2026-12-27T19:28:51.4100675Z"
+      },
+      "kind": "snapshot"
+    },
+    {
+      "kind": "synchronized"
+    }
+  ]
+}

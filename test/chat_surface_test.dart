@@ -1,0 +1,468 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ice_code_mobile/app/theme.dart';
+import 'package:ice_code_mobile/connection/connection.dart';
+import 'package:ice_code_mobile/features/chat/chat_page.dart';
+import 'package:ice_code_mobile/features/chat/work_log.dart';
+import 'package:ice_code_mobile/features/inspect/workspace_files_sheet.dart';
+import 'package:ice_code_mobile/protocol/session.dart';
+import 'package:ice_code_mobile/protocol/snapshots.dart';
+import 'package:ice_code_mobile/widgets/markdown_body.dart';
+import 'package:ice_code_mobile/widgets/signed_image.dart';
+
+import 'connection_test.dart' show MemoryVault;
+import 'support/ice_server.dart';
+
+class SurfaceConnection extends Connection {
+  SurfaceConnection({
+    String driver = 'claude',
+    String? message,
+    List<Json>? runs,
+  }) : super(MemoryVault()) {
+    current = Credential(
+      'demo',
+      Uri.parse('http://localhost'),
+      'demo',
+      fixtureToken,
+      windows,
+      DateTime.utc(2100),
+    );
+    grant = Grant(current!, const [
+      'orchestration:read',
+      'orchestration:operate',
+      'filesystem:read',
+    ]);
+    environments = Environments({
+      'activeEnvironmentId': windows,
+      'environments': [
+        {'id': windows, 'label': 'Demo', 'online': true},
+      ],
+    });
+    phase = Phase.ready;
+    threadId = 't0';
+    final data = detailFixture(
+      'Demo',
+      't0',
+      count: 2,
+      text: message,
+      runs: runs,
+    );
+    final thread = data['projection']['thread'] as Json;
+    thread['worktreePath'] = r'E:\Demo';
+    thread['modelSelection'] = {
+      'instanceId': driver,
+      'model': driver == 'claude' ? 'Sonnet' : 'gpt-5.4',
+    };
+    thread['providerInstanceId'] = driver;
+    workspace.applyDetail(Transcript(data));
+  }
+
+  final sent = <(String, ModelConfigInfo?)>[];
+
+  void jumpTo(String messageId) {
+    jumpToMessageId = messageId;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> sendMessage({
+    required String targetThreadId,
+    required String draftKey,
+    String followUpMode = 'auto',
+    ModelConfigInfo? modelOverride,
+  }) async {
+    sent.add((followUpMode, modelOverride));
+  }
+}
+
+void main() {
+  testWidgets('用户操作靠右、助手操作靠左，均在正文下方，复制和引用保留原文', (tester) async {
+    const reply = '**完成**\n继续检查。';
+    final conn = SurfaceConnection(message: reply);
+    addTearDown(conn.dispose);
+    String? clipboard;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = call.arguments['text'];
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final copies = find.byIcon(Icons.copy_rounded);
+    final quote = find.byIcon(Icons.format_quote_rounded);
+    expect(copies, findsNWidgets(2));
+    final timeline = tester.getRect(find.byKey(const ValueKey('timeline')));
+    final question = tester.getRect(find.textContaining('请检查 Demo'));
+    final answer = tester.getRect(find.byType(IceMarkdownBody));
+    final userCopy = find.descendant(
+      of: find.byKey(const ValueKey<RowId>((source: 't0', item: 'i0'))),
+      matching: copies,
+    );
+    final assistantCopy = find.descendant(
+      of: find.byKey(const ValueKey<RowId>((source: 't0', item: 'i1'))),
+      matching: copies,
+    );
+    expect(question.right, greaterThan(timeline.right - 40));
+    expect(question.width, lessThan(timeline.width * 0.85));
+    expect(tester.getCenter(userCopy).dx, closeTo(question.right, 10));
+    expect(
+      tester.getCenter(userCopy).dy,
+      inExclusiveRange(question.bottom, answer.top),
+    );
+    expect(tester.getCenter(assistantCopy).dx, closeTo(answer.left, 20));
+    expect(tester.getCenter(assistantCopy).dy, greaterThan(answer.bottom));
+    expect(quote, findsNothing);
+    await tester.tap(userCopy);
+    await tester.pump();
+    expect(clipboard, contains('请检查 Demo'));
+    await tester.tap(assistantCopy);
+    await tester.pump();
+    expect(clipboard, reply);
+    final input = find.byKey(const ValueKey('thread-composer-input'));
+    await tester.enterText(input, '保留草稿');
+    await tester.longPress(assistantCopy);
+    await tester.pumpAndSettle();
+    expect(quote, findsOneWidget);
+    await tester.tap(quote);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(input).controller!.text,
+      '保留草稿\n\n> **完成**\n> 继续检查。\n\n',
+    );
+    expect(conn.sent, isEmpty);
+  });
+
+  testWidgets('仅已结束轮次的末条回复显示操作，后续工具结果不影响定位', (tester) async {
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    void update({
+      String status = 'completed',
+      bool truncated = false,
+      bool streaming = false,
+    }) {
+      conn.workspace.applyDetail(
+        Transcript(
+          detailFixture(
+            'Demo',
+            't0',
+            count: 0,
+            runs: [
+              {'id': 'r', 'threadId': 't0', 'status': status, 'ordinal': 1},
+            ],
+            extraItems: [
+              {
+                'id': 'first',
+                'type': 'assistant_message',
+                'runId': 'r',
+                'text': '进度',
+              },
+              {
+                'id': 'last',
+                'type': 'assistant_message',
+                'runId': 'r',
+                'text': '最终回复',
+                'iceTruncated': truncated,
+                'streaming': streaming,
+              },
+              {
+                'id': 'tool',
+                'type': 'command_execution',
+                'runId': 'r',
+                'status': 'completed',
+              },
+            ],
+          ),
+        ),
+      );
+    }
+
+    update(status: 'running');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    final copies = find.byIcon(Icons.copy_rounded);
+    final quote = find.byIcon(Icons.format_quote_rounded);
+    expect(copies, findsNothing);
+    expect(quote, findsNothing);
+    expect(find.text('进度'), findsOneWidget);
+    update(streaming: true);
+    await tester.pump();
+    expect(copies, findsNothing);
+    expect(quote, findsNothing);
+    expect(find.text('进度'), findsOneWidget);
+    update(status: 'failed');
+    await tester.pump();
+    expect(find.text('进度'), findsOneWidget);
+    expect(find.byType(RunWorkHeader), findsNothing);
+    update(truncated: true);
+    await tester.pump();
+    expect(copies, findsNothing);
+    expect(quote, findsNothing);
+    update();
+    await tester.pumpAndSettle();
+    expect(copies, findsOneWidget);
+    expect(quote, findsNothing);
+    expect(find.text('进度'), findsNothing);
+    expect(
+      tester.getCenter(copies).dy,
+      greaterThan(tester.getBottomLeft(find.text('最终回复')).dy),
+    );
+    await tester.longPress(copies);
+    await tester.pumpAndSettle();
+    expect(quote, findsOneWidget);
+  });
+
+  testWidgets('完成后将交错的工具和过程消息收成一个耗时行，保留最终答复和手动折叠', (tester) async {
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    final start = DateTime.now();
+    final end = start.add(const Duration(minutes: 2));
+    final data = detailFixture(
+      'Demo',
+      't0',
+      count: 0,
+      runs: [
+        {
+          'id': 'run',
+          'threadId': 't0',
+          'status': 'completed',
+          'startedAt': start.toIso8601String(),
+          'completedAt': end.toIso8601String(),
+        },
+      ],
+      extraItems: [
+        {
+          'id': 'p',
+          'runId': 'run',
+          'type': 'user_message',
+          'text': '检查一下',
+          'createdAt': start.toIso8601String(),
+        },
+        {
+          'id': 'a',
+          'runId': 'run',
+          'type': 'assistant_message',
+          'phase': 'final_answer',
+          'text': '先前答复',
+        },
+        {'id': 't1', 'runId': 'run', 'type': 'reasoning', 'text': '检查配置'},
+        {
+          'id': 'b',
+          'messageId': 'progress',
+          'runId': 'run',
+          'type': 'assistant_message',
+          'text': '正在运行测试',
+        },
+        {
+          'id': 't2',
+          'runId': 'run',
+          'type': 'command_execution',
+          'input': 'flutter test',
+        },
+        {
+          'id': 'c',
+          'runId': 'run',
+          'type': 'assistant_message',
+          'text': '测试通过',
+          'updatedAt': end.toIso8601String(),
+        },
+      ],
+    );
+    conn.workspace.applyDetail(Transcript(data));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final header = find.byType(RunWorkHeader);
+    expect(header, findsOneWidget);
+    expect(
+      tester.widget<RunWorkHeader>(header).duration,
+      const Duration(minutes: 2),
+    );
+    expect(find.byType(WorkSummary), findsNothing);
+    expect(find.text('正在运行测试'), findsNothing);
+    expect(find.text('先前答复'), findsOneWidget);
+    expect(find.text('测试通过'), findsOneWidget);
+    expect(find.textContaining('已完成 ·'), findsNothing);
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    expect(find.text('正在运行测试'), findsOneWidget);
+    expect(find.byType(WorkActivityCard), findsNWidgets(2));
+    expect(find.text('测试通过'), findsOneWidget);
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    expect(find.text('正在运行测试'), findsNothing);
+    final promptCopy = find.descendant(
+      of: find.byKey(const ValueKey<RowId>((source: 't0', item: 'p'))),
+      matching: find.byIcon(Icons.copy_rounded),
+    );
+    await tester.longPress(promptCopy);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.unfold_less));
+    await tester.pumpAndSettle();
+    expect(find.text('测试通过'), findsNothing);
+    await tester.tap(find.byIcon(Icons.unfold_more));
+    await tester.pumpAndSettle();
+    expect(find.text('测试通过'), findsOneWidget);
+    conn.jumpTo('progress');
+    await tester.pumpAndSettle();
+    expect(find.text('正在运行测试'), findsOneWidget);
+    expect(conn.jumpToMessageId, isNull);
+  });
+
+  testWidgets('浅色和深色独立聊天页有实色底板，单行和展开态共用编辑器', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(344, 740);
+    addTearDown(tester.view.reset);
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    final input = find.byKey(const ValueKey('thread-composer-input'));
+    final surface = find.byKey(const ValueKey('thread-composer-surface'));
+    final send = find.byKey(const ValueKey('send-message-btn'));
+    for (final brightness in Brightness.values) {
+      final theme = iceTheme(brightness);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: ChatPage(connection: conn, threadId: 't0'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final sheet = find.ancestor(
+        of: find.byKey(const ValueKey('timeline')),
+        matching: find.byType(ScreenSheetCard),
+      );
+      expect(sheet, findsOneWidget);
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor?.a,
+        1,
+      );
+      expect(tester.getRect(surface).left, 12);
+      expect(tester.getRect(surface).right, 332);
+      expect(tester.getRect(surface).height, 46);
+      expect(tester.getCenter(input).dy, closeTo(tester.getCenter(send).dy, 1));
+    }
+    await tester.tap(send);
+    expect(conn.sent, isEmpty);
+    await tester.tap(input);
+    await tester.enterText(input, '一\n二');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, '一\n二');
+    expect(
+      tester.getBottomLeft(input).dy,
+      lessThan(tester.getTopLeft(send).dy),
+    );
+    await tester.enterText(input, '这是一个足以让短输入框自动展开的长句子，输入法应保持焦点。');
+    await tester.pumpAndSettle();
+    expect(
+      tester.getBottomLeft(input).dy,
+      lessThan(tester.getTopLeft(send).dy),
+    );
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText).last)
+          .focusNode
+          .hasFocus,
+      isTrue,
+    );
+    await tester.enterText(input, '问');
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(input).dy, closeTo(tester.getCenter(send).dy, 1));
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(conn.sent, [('auto', null)]);
+  });
+
+  testWidgets('运行中空草稿显示停止，长按可选插入，修改模型参数后只排队', (tester) async {
+    final conn = SurfaceConnection(
+      driver: 'codex',
+      runs: [
+        {'id': 'run', 'threadId': 't0', 'status': 'running', 'ordinal': 1},
+      ],
+    );
+    addTearDown(conn.dispose);
+    conn.workspace.applyConfig(
+      Configuration(
+        {},
+        providers: [
+          ProviderCatalogInfo.fromJson({
+            ...defaultProvidersFixture().first,
+            'availability': 'available',
+          }),
+        ],
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('stop-run-btn')), findsOneWidget);
+    final send = find.byKey(const ValueKey('send-message-btn'));
+    await tester.enterText(
+      find.byKey(const ValueKey('thread-composer-input')),
+      '补充问题',
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(send);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('插入当前轮（Steer）'));
+    await tester.pumpAndSettle();
+    expect(conn.sent, [('steer', null)]);
+    await tester.tap(find.byKey(const ValueKey('thread-model-settings')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('High'));
+    await tester.pumpAndSettle();
+    expect(find.text('恢复会话模型设置'), findsOneWidget);
+    await tester.tapAt(const Offset(8, 8));
+    await tester.pumpAndSettle();
+    expect(conn.sent, hasLength(1));
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(conn.sent.last.$1, 'queue');
+    expect(conn.sent.last.$2?.reasoningEffort, 'high');
+  });
+
+  testWidgets('工作区 PNG 链接和内嵌图片用同一工作树加载，拒绝越界', (tester) async {
+    final conn = SurfaceConnection(
+      message:
+          '![预览](build/a%20b.PNG)\n\n[打开图片](build/a%20b.PNG)\n\n![非法](%2E%2E/secret.png)',
+    );
+    addTearDown(conn.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final image = find.byType(SignedImageTile);
+    expect(image, findsOneWidget);
+    expect(
+      tester.widget<SignedImageTile>(image).workspacePath,
+      'E:/Demo/build/a b.PNG',
+    );
+    expect(conn.workspace.mediaPath('t0', r'E:\Other\a.jpg'), isNull);
+    await tester.tap(find.text('打开图片', findRichText: true).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkspaceFilesPage), findsOneWidget);
+    final zoom = tester.widget<SignedImageTile>(image);
+    expect(zoom.fullscreen, isTrue);
+    expect(zoom.workspacePath, 'E:/Demo/build/a b.PNG');
+    expect(zoom.threadId, 't0');
+  });
+}

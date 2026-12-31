@@ -1,0 +1,234 @@
+{
+  "_tag": "Chunk",
+  "requestId": "ordinary",
+  "values": [
+    {
+      "snapshotSequence": 11,
+      "projection": {
+        "thread": {
+          "id": "e4074db9-e7a0-4841-9391-309feb3b7439",
+          "projectId": "7dfceed8-ac11-4513-a8b5-d8238d17f649",
+          "title": "hello",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "fixture",
+            "options": []
+          },
+          "providerInstanceId": "codex",
+          "runtimeMode": "approval-required",
+          "interactionMode": "default"
+        },
+        "iceInheritedRunCount": 0,
+        "iceSubagents": [],
+        "runs": [
+          {
+            "id": "cc2c68a5-5cae-45b7-8619-1792090c5044",
+            "threadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "ordinal": 1,
+            "providerInstanceId": "codex",
+            "modelSelection": {
+              "instanceId": "codex",
+              "model": "fixture",
+              "options": []
+            },
+            "runtimeMode": "approval-required",
+            "interactionMode": "default",
+            "error": null,
+            "providerThreadId": "38c6550a-d471-4466-b61f-7ecf4940c69d",
+            "providerTurnId": "3f7064a1-75bd-4532-bc96-b26145315ffb",
+            "userMessageId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "rootNodeId": null,
+            "activeAttemptId": null,
+            "status": "completed",
+            "queuePosition": null,
+            "queueHeld": false,
+            "iceContextUsage": null,
+            "iceEditablePrompt": true,
+            "iceCanRollback": true,
+            "requestedAt": "2026-12-27T19:28:51.2744524Z",
+            "startedAt": "2026-12-27T19:28:51.3322184Z",
+            "completedAt": "2026-12-27T19:28:51.3346164Z",
+            "checkpointId": null,
+            "contextHandoffId": null
+          }
+        ],
+        "messages": [
+          {
+            "id": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "threadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "runId": "cc2c68a5-5cae-45b7-8619-1792090c5044",
+            "nodeId": null,
+            "role": "user",
+            "text": "hello",
+            "attachments": [],
+            "createdBy": "user",
+            "creationSource": "web",
+            "streaming": false,
+            "createdAt": "2026-12-27T19:28:51.2744524Z",
+            "updatedAt": "2026-12-27T19:28:51.2744524Z"
+          },
+          {
+            "id": "54ac6f62-2c61-4ba1-a078-026793569486",
+            "threadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "runId": "cc2c68a5-5cae-45b7-8619-1792090c5044",
+            "nodeId": null,
+            "role": "assistant",
+            "text": "echo hello",
+            "attachments": [],
+            "createdBy": "agent",
+            "creationSource": "provider",
+            "streaming": false,
+            "createdAt": "2026-12-27T19:28:51.3343563Z",
+            "updatedAt": "2026-12-27T19:28:51.3343563Z"
+          }
+        ],
+        "turnItems": [
+          {
+            "id": "message:e4074db9-e7a0-4841-9391-309feb3b7439",
+            "threadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "runId": "cc2c68a5-5cae-45b7-8619-1792090c5044",
+            "nodeId": null,
+            "providerThreadId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 0,
+            "status": "completed",
+            "title": null,
+            "type": "user_message",
+            "messageId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "text": "hello",
+            "attachments": [],
+            "startedAt": "2026-12-27T19:28:51.2744524Z",
+            "completedAt": "2026-12-27T19:28:51.2744524Z",
+            "updatedAt": "2026-12-27T19:28:51.2744524Z",
+            "inputIntent": "turn_start",
+            "createdBy": "user",
+            "creationSource": "web"
+          },
+          {
+            "id": "message:54ac6f62-2c61-4ba1-a078-026793569486",
+            "threadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "runId": "cc2c68a5-5cae-45b7-8619-1792090c5044",
+            "nodeId": null,
+            "providerThreadId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1,
+            "status": "completed",
+            "title": null,
+            "type": "assistant_message",
+            "messageId": "54ac6f62-2c61-4ba1-a078-026793569486",
+            "text": "echo hello",
+            "attachments": [],
+            "startedAt": "2026-12-27T19:28:51.3343563Z",
+            "completedAt": "2026-12-27T19:28:51.3343563Z",
+            "updatedAt": "2026-12-27T19:28:51.3343563Z",
+            "streaming": false
+          }
+        ],
+        "visibleTurnItems": [
+          {
+            "position": 0,
+            "visibility": "local",
+            "sourceThreadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "sourceItemId": "message:e4074db9-e7a0-4841-9391-309feb3b7439",
+            "item": {
+              "id": "message:e4074db9-e7a0-4841-9391-309feb3b7439",
+              "threadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+              "runId": "cc2c68a5-5cae-45b7-8619-1792090c5044",
+              "nodeId": null,
+              "providerThreadId": null,
+              "providerTurnId": null,
+              "nativeItemRef": null,
+              "parentItemId": null,
+              "ordinal": 0,
+              "status": "completed",
+              "title": null,
+              "type": "user_message",
+              "messageId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+              "text": "hello",
+              "attachments": [],
+              "startedAt": "2026-12-27T19:28:51.2744524Z",
+              "completedAt": "2026-12-27T19:28:51.2744524Z",
+              "updatedAt": "2026-12-27T19:28:51.2744524Z",
+              "inputIntent": "turn_start",
+              "createdBy": "user",
+              "creationSource": "web"
+            }
+          },
+          {
+            "position": 1,
+            "visibility": "local",
+            "sourceThreadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "sourceItemId": "message:54ac6f62-2c61-4ba1-a078-026793569486",
+            "item": {
+              "id": "message:54ac6f62-2c61-4ba1-a078-026793569486",
+              "threadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+              "runId": "cc2c68a5-5cae-45b7-8619-1792090c5044",
+              "nodeId": null,
+              "providerThreadId": null,
+              "providerTurnId": null,
+              "nativeItemRef": null,
+              "parentItemId": null,
+              "ordinal": 1,
+              "status": "completed",
+              "title": null,
+              "type": "assistant_message",
+              "messageId": "54ac6f62-2c61-4ba1-a078-026793569486",
+              "text": "echo hello",
+              "attachments": [],
+              "startedAt": "2026-12-27T19:28:51.3343563Z",
+              "completedAt": "2026-12-27T19:28:51.3343563Z",
+              "updatedAt": "2026-12-27T19:28:51.3343563Z",
+              "streaming": false
+            }
+          }
+        ],
+        "attempts": [],
+        "nodes": [],
+        "subagents": [],
+        "providerSessions": [],
+        "providerThreads": [
+          {
+            "id": "38c6550a-d471-4466-b61f-7ecf4940c69d",
+            "driver": "codex",
+            "providerInstanceId": "codex",
+            "providerSessionId": null,
+            "appThreadId": "e4074db9-e7a0-4841-9391-309feb3b7439",
+            "ownerNodeId": null,
+            "nativeConversationHeadRef": null,
+            "nativeThreadRef": {
+              "driver": "codex",
+              "nativeId": "38c6550a-d471-4466-b61f-7ecf4940c69d",
+              "strength": "strong"
+            },
+            "status": "idle",
+            "firstRunOrdinal": null,
+            "lastRunOrdinal": null,
+            "handoffIds": [],
+            "supportsManualCompaction": true,
+            "contextCompacted": false,
+            "contextUsage": null,
+            "forkedFrom": null,
+            "createdAt": "2026-12-27T19:28:51.2743855Z",
+            "updatedAt": "2026-12-27T19:28:51.3346236Z"
+          }
+        ],
+        "providerTurns": [],
+        "runtimeRequests": [],
+        "plans": [],
+        "checkpointScopes": [],
+        "checkpoints": [],
+        "contextHandoffs": [],
+        "contextTransfers": [],
+        "updatedAt": "2026-12-27T19:28:51.3346236Z"
+      },
+      "kind": "snapshot"
+    },
+    {
+      "kind": "synchronized"
+    }
+  ]
+}

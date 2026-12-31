@@ -1,0 +1,56 @@
+package dev.icecode.mobile
+
+import android.content.Intent
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var pendingSharedText: String? = null
+    private var shareChannel: MethodChannel? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        pendingSharedText = extractSharedText(intent)
+        shareChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "dev.icecode.mobile/share"
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumeInitialShare" -> {
+                        val value = pendingSharedText
+                        pendingSharedText = null
+                        result.success(value)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val shared = extractSharedText(intent)
+        if (!shared.isNullOrBlank()) {
+            val channel = shareChannel
+            if (channel != null) {
+                channel.invokeMethod("onSharedText", shared)
+            } else {
+                pendingSharedText = shared
+            }
+        }
+    }
+
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_SEND -> if (intent.type == "text/plain") {
+                intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            } else null
+            Intent.ACTION_VIEW -> intent.dataString?.trim()
+            else -> null
+        }
+    }
+}

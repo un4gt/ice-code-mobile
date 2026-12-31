@@ -1,0 +1,26 @@
+{
+  "_tag": "Chunk",
+  "requestId": "cfg",
+  "values": [
+    {
+      "version": 1,
+      "type": "snapshot",
+      "config": {
+        "environment": {
+          "environmentId": "7a319fbc-74f0-4f42-90b6-4126cd265c67",
+          "orchestrationProtocolVersion": 2,
+          "serverVersion": "0.8.0",
+          "platform": {
+            "os": "windows",
+            "arch": "x64",
+            "machine": "desktop"
+          },
+          "label": "Fixture"
+        }
+      }
+    },
+    {
+      "kind": "synchronized"
+    }
+  ]
+}
