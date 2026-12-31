@@ -715,6 +715,7 @@ class ProjectedRun {
     required this.userMessageId,
     this.queuePosition,
     this.queueHeld = false,
+    this.stopRequested = false,
     this.freshContext = false,
     this.steerWhenReadyRunId,
     this.error,
@@ -738,6 +739,7 @@ class ProjectedRun {
   final String userMessageId;
   final int? queuePosition;
   final bool queueHeld;
+  final bool stopRequested;
   final bool freshContext;
   final String? steerWhenReadyRunId;
   final String? error;
@@ -755,19 +757,19 @@ class ProjectedRun {
   bool get isQueued =>
       status == 'queued' || (status == 'idle' && queuePosition != null);
 
-  bool get isFinished =>
-      !isActive &&
-      !isQueued &&
-      (completedAt != null ||
-          const {
-            'completed',
-            'succeeded',
-            'failed',
-            'interrupted',
-            'cancelled',
-            'canceled',
-            'stopped',
-          }.contains(status));
+  bool get isFinished => const {
+    'completed',
+    'succeeded',
+    'failed',
+    'interrupted',
+    'cancelled',
+    'canceled',
+    'stopped',
+  }.contains(status);
+
+  // A run can already carry a diff while tools or compaction are in progress.
+  int? get finishedDiffTurnCount =>
+      isFinished && (diffTurnCount ?? 0) > 0 ? diffTurnCount : null;
 
   factory ProjectedRun.fromJson(Json json) => ProjectedRun(
     id: json['id']?.toString() ?? '',
@@ -781,6 +783,7 @@ class ProjectedRun {
     userMessageId: json['userMessageId']?.toString() ?? '',
     queuePosition: (json['queuePosition'] as num?)?.toInt(),
     queueHeld: json['queueHeld'] == true,
+    stopRequested: json['iceStopRequested'] == true,
     freshContext: json['freshContext'] == true,
     steerWhenReadyRunId: json['steerWhenReadyRunId'] as String?,
     error: json['error'] as String?,

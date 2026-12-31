@@ -9,6 +9,7 @@ import '../../data/home_directory.dart';
 import '../../data/preferences.dart';
 import '../../protocol/snapshots.dart';
 import '../../widgets/ice_filter_popover.dart';
+import '../../widgets/slice.dart';
 import '../chat/chat_page.dart';
 import '../chat/queue_sheet.dart';
 import '../inspect/diff_sheet.dart';
@@ -1165,25 +1166,33 @@ class _HomePageState extends State<HomePage> {
                     ],
                   ),
                 ),
-                if (detail?.latestDiffTurnCount != null)
-                  IconButton(
-                    tooltip: s.viewDiffTooltip,
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => DiffViewerSheet(
-                          connection: connection,
-                          threadId: activeThreadId,
-                          turnCount: detail!.latestDiffTurnCount!,
-                          initialFullThread: true,
+                Slice<Transcript?, int?>(
+                  connection.workspace.detail,
+                  (data) => data?.threadId == activeThreadId
+                      ? data?.latestDiffTurnCount
+                      : null,
+                  (count) {
+                    if (count == null) return const SizedBox.shrink();
+                    return IconButton(
+                      tooltip: s.viewDiffTooltip,
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => DiffViewerSheet(
+                            connection: connection,
+                            threadId: activeThreadId,
+                            turnCount: count,
+                            initialFullThread: true,
+                          ),
                         ),
                       ),
-                    ),
-                    icon: Icon(
-                      Icons.difference_outlined,
-                      size: 20,
-                      color: shell.ink,
-                    ),
-                  ),
+                      icon: Icon(
+                        Icons.difference_outlined,
+                        size: 20,
+                        color: shell.ink,
+                      ),
+                    );
+                  },
+                ),
                 if (projectId != null && connection.grant != null)
                   IconButton(
                     tooltip: s.browseFilesTooltip,

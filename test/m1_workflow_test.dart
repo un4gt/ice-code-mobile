@@ -152,6 +152,64 @@ void main() {
     ]);
     expect(connection.threadId, createdId);
     expect(connection.draftFor(draftKey).isEmpty, isTrue);
+    expect(connection.pendingRunSince, isNotNull);
+    connection.leaveThread();
+    expect(connection.pendingRunSince, isNull);
+  });
+
+  test('立即发送从点击到轮次投影持续提示，直接结束、切换会话和拒绝发送都清除提示', () async {
+    host.customThreads['t0'] = detailFixture('Win', 't0', count: 0);
+    await pairAndWait();
+    connection.openThread('t0');
+    await until(() => connection.workspace.detail.value?.threadId == 't0');
+
+    Future<void> send(String text) {
+      final draftKey = draftKeyForThread('t0');
+      connection.updateDraft(
+        draftKey,
+        (draft) => draft.copyWith(text: text),
+        flushImmediately: true,
+      );
+      return connection.sendMessage(targetThreadId: 't0', draftKey: draftKey);
+    }
+
+    final sending = send('立即执行');
+    final since = connection.pendingRunSince;
+    expect(since, isNotNull);
+    await sending;
+    final messageId = host.dispatchedCommands.single['messageId'];
+    await until(
+      () => connection.workspace.detail.value!.messages.containsKey(messageId),
+    );
+    expect(connection.pendingSends, isEmpty);
+    expect(connection.pendingRunSince, since);
+
+    host.pushThreadUpdate(
+      't0',
+      detailFixture(
+        'Win',
+        't0',
+        sequence: 20,
+        runs: [
+          {
+            'id': _run1,
+            'threadId': 't0',
+            'status': 'completed',
+            'userMessageId': messageId,
+          },
+        ],
+      ),
+    );
+    await until(() => connection.workspace.detail.value?.sequence == 20);
+    expect(connection.pendingRunSince, isNull);
+
+    host.failNextCommandMessage = '拒绝本次请求';
+    await expectLater(send('失败消息'), throwsA(isA<IceError>()));
+    expect(connection.pendingRunSince, isNull);
+    await send('新一轮');
+    expect(connection.pendingRunSince, isNotNull);
+    connection.openThread('t1');
+    expect(connection.pendingRunSince, isNull);
   });
 
   test(
@@ -174,6 +232,7 @@ void main() {
         'type': 'start_immediately',
       });
       expect(connection.draftFor(draftKey).isEmpty, isTrue);
+      expect(connection.pendingRunSince, isNotNull);
 
       // 2. Active run -> queue_after_active or steer_active
       final activeFixture = detailFixture(
@@ -185,7 +244,7 @@ void main() {
             'id': _run1,
             'threadId': 't0',
             'ordinal': 1,
-            'userMessageId': 'm0',
+            'userMessageId': host.dispatchedCommands.last['messageId'],
             'status': 'running',
           },
         ],
@@ -194,6 +253,7 @@ void main() {
       await until(
         () => connection.workspace.detail.value?.activeRun?.id == _run1,
       );
+      expect(connection.pendingRunSince, isNull);
 
       // Upload image attachment + send queued message
       await connection.addDraftAttachment(
@@ -221,6 +281,7 @@ void main() {
       expect(host.dispatchedCommands.last['dispatchMode'], {
         'type': 'queue_after_active',
       });
+      expect(connection.pendingRunSince, isNull);
       await until(
         () => connection.workspace.detail.value!.queuedRuns.length == 1,
       );

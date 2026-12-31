@@ -972,7 +972,7 @@ class _CollapsedWorkingSummaryRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                const _WorkingHaloDot(),
+                const WorkingHaloDot(),
                 const SizedBox(width: 5),
                 Text(
                   IceStrings.of(context).workingSummaryCount(rows.length),
@@ -997,8 +997,8 @@ class _CollapsedWorkingSummaryRow extends StatelessWidget {
   }
 }
 
-class _WorkingHaloDot extends StatelessWidget {
-  const _WorkingHaloDot();
+class WorkingHaloDot extends StatelessWidget {
+  const WorkingHaloDot({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -1116,7 +1116,7 @@ class _InboxRowCard extends StatelessWidget {
           return Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const _WorkingHaloDot(),
+              const WorkingHaloDot(),
               const SizedBox(width: 4),
               Text(
                 label,

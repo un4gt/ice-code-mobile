@@ -94,6 +94,8 @@ class Connection extends ChangeNotifier {
   Uint8List? _cipherKey;
   Timer? _retry, _expiry, _stable, _backgroundTimer;
   Timer? _queueRefresh;
+  Timer? _runStartTimeout;
+  ({String messageId, DateTime since})? _pendingRunStart;
   final Map<String, Timer> _draftDebounce = {};
   String? _subscription;
   String? _shellSubscription;
@@ -117,6 +119,10 @@ class Connection extends ChangeNotifier {
       current != null && (grant?.canReadDiagnostics ?? false);
   LocalStore get localStore => _store;
   int get generation => _generation;
+  DateTime? get pendingRunSince => _pendingRunStart?.since;
+  bool isStoppingRun(ProjectedRun run) =>
+      run.stopRequested || stoppingRunIds.contains(run.id);
+
   Gateway? get activeGateway => _gateway;
   Rpc? get activeRpc => _rpc;
 
@@ -153,6 +159,7 @@ class Connection extends ChangeNotifier {
     _expiry?.cancel();
     _stable?.cancel();
     _subscription = null;
+    _clearPendingRun();
     _resetHistory();
     _shellSubscription = null;
     _rpc?.close();
@@ -958,6 +965,7 @@ class Connection extends ChangeNotifier {
       (error) {
         if (!valid()) return;
         _subscription = null;
+        _clearPendingRun();
         _resetHistory();
         detailError = error.message;
         workspace.detail.value = null;
@@ -977,6 +985,7 @@ class Connection extends ChangeNotifier {
 
   void _clearThread() {
     if (_subscription != null) _rpc?.cancel(_subscription!);
+    _clearPendingRun();
     _resetHistory();
     _subscription = null;
     _threadEnvironment = null;
@@ -1307,6 +1316,45 @@ class Connection extends ChangeNotifier {
   // Pending Send Outbox & Message Dispatch / New Thread Launch
   // ---------------------------------------------------------------------------
 
+  // The RPC acknowledgement and the prompt can both precede the run. Track
+  // this gap only for the open thread, independently of durable delivery.
+  void _expectRun(String targetThreadId, String messageId) {
+    if (targetThreadId != threadId || !ready || detailError != null) return;
+    _clearPendingRun();
+    _pendingRunStart = (messageId: messageId, since: DateTime.now());
+    workspace.detail.addListener(_checkPendingRun);
+    _checkPendingRun();
+    if (_pendingRunStart == null) return;
+    _runStartTimeout = Timer(const Duration(seconds: 30), () {
+      _clearPendingRun();
+      notifyListeners();
+    });
+  }
+
+  void _checkPendingRun() {
+    final pending = _pendingRunStart;
+    final detail = workspace.detail.value;
+    if (pending == null || detail == null || detail.threadId != threadId) {
+      return;
+    }
+    if (detail.activeRun != null ||
+        detail.runs.any(
+          (run) =>
+              run.userMessageId == pending.messageId &&
+              (run.isFinished || run.isQueued),
+        )) {
+      _clearPendingRun();
+    }
+  }
+
+  void _clearPendingRun() {
+    if (_pendingRunStart == null) return;
+    workspace.detail.removeListener(_checkPendingRun);
+    _runStartTimeout?.cancel();
+    _runStartTimeout = null;
+    _pendingRunStart = null;
+  }
+
   List<PendingSendRecord> pendingSendsForThread(String targetThreadId) => [
     for (final item in pendingSends)
       if (item.threadId == targetThreadId) item,
@@ -1359,6 +1407,31 @@ class Connection extends ChangeNotifier {
     String followUpMode = 'auto', // 'auto' | 'queue' | 'steer'
     ModelConfigInfo? modelOverride,
   }) async {
+    final messageId = generateUuidV4();
+    try {
+      await _dispatchMessage(
+        messageId: messageId,
+        targetThreadId: targetThreadId,
+        draftKey: draftKey,
+        followUpMode: followUpMode,
+        modelOverride: modelOverride,
+      );
+    } catch (_) {
+      if (_pendingRunStart?.messageId == messageId) {
+        _clearPendingRun();
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _dispatchMessage({
+    required String messageId,
+    required String targetThreadId,
+    required String draftKey,
+    required String followUpMode,
+    required ModelConfigInfo? modelOverride,
+  }) async {
     final key = current;
     final envId = environments?.active;
     final rpc = _rpc;
@@ -1382,6 +1455,10 @@ class Connection extends ChangeNotifier {
     final text = snapshotDraft.text;
     if (text.trim().isEmpty && snapshotDraft.attachments.isEmpty) {
       throw const IceError('请输入消息内容或添加附件');
+    }
+
+    if (detail.activeRun == null && followUpMode == 'auto') {
+      _expectRun(targetThreadId, messageId);
     }
 
     // Ensure all draft attachments are uploaded first
@@ -1423,7 +1500,6 @@ class Connection extends ChangeNotifier {
     }
 
     final frozenDraft = draftFor(draftKey);
-    final messageId = generateUuidV4();
     var record = PendingSendRecord(
       connectionId: key.id,
       environmentId: envId,
@@ -1437,6 +1513,10 @@ class Connection extends ChangeNotifier {
       dispatchKind: dispatchKind,
       updatedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
+    if (dispatchKind == 'start_immediately' &&
+        _pendingRunStart?.messageId != messageId) {
+      _expectRun(targetThreadId, messageId);
+    }
     pendingSends.add(record);
     notifyListeners();
     await _store.savePendingSend(record: record, cipherKey: cipherKey);
@@ -1689,10 +1769,11 @@ class Connection extends ChangeNotifier {
           }),
         );
         if (ready) _subscribeThread();
-        notifyListeners();
       } else {
         openThread(createdId);
       }
+      _expectRun(createdId, initialMsgId);
+      notifyListeners();
       return createdId;
     } on TimeoutException {
       // Verify via Shell HTTP snapshot before reporting failure so we never
@@ -1709,6 +1790,8 @@ class Connection extends ChangeNotifier {
               draftKey: draftKey,
             );
             openThread(newThreadId);
+            _expectRun(newThreadId, initialMsgId);
+            notifyListeners();
             return newThreadId;
           }
         }

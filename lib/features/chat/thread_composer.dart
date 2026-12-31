@@ -385,7 +385,7 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
     final detail = widget.detail;
     final activeRun = detail?.activeRun;
     if (draft.isEmpty && conn.canOperate && activeRun != null) {
-      final stopping = conn.stoppingRunIds.contains(activeRun.id);
+      final stopping = conn.isStoppingRun(activeRun);
       return _ComposerAction(
         key: const ValueKey('stop-run-btn'),
         large: large,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -341,7 +343,7 @@ class _ChatPageState extends State<ChatPage> {
           if (run != null &&
               run.isFinished &&
               (run.threadId.isEmpty || run.threadId == widget.threadId) &&
-              ((run.diffTurnCount ?? 0) > 0 ||
+              (run.finishedDiffTurnCount != null ||
                   run.status == 'failed' ||
                   run.canRetryUnsent ||
                   (!_summarizedRuns.contains(runId) &&
@@ -479,7 +481,7 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _timelineBody() {
+  Widget _timelineBody({required bool working}) {
     final connection = widget.connection;
     if (connection.detailError != null) {
       return Center(
@@ -501,6 +503,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     final hasHistory = source.value?.hasMoreHistory == true;
     if (source.value == null || (_feed.isEmpty && !hasHistory)) {
+      if (working) return const SizedBox.shrink();
       return ValueListenableBuilder<Transcript?>(
         valueListenable: source,
         builder: (_, data, _) => Center(
@@ -636,6 +639,15 @@ class _ChatPageState extends State<ChatPage> {
         }
         final hasOperateGrant = connection.grant?.canOperate ?? false;
         final pendingOutbox = connection.pendingSendsForThread(widget.threadId);
+        final run = detail?.activeRun;
+        final stopping = run != null && connection.isStoppingRun(run);
+        final pendingSince = connection.threadId == widget.threadId
+            ? connection.pendingRunSince
+            : null;
+        final working =
+            connection.ready &&
+            detail != null &&
+            (run != null || pendingSince != null);
         final projectId =
             detail?.projectId ??
             connection
@@ -838,7 +850,18 @@ class _ChatPageState extends State<ChatPage> {
                         ),
 
                     // Main virtualized conversation feed
-                    Expanded(child: _timelineBody()),
+                    Expanded(child: _timelineBody(working: working)),
+                    if (working)
+                      _TurnProgress(
+                        key: ValueKey(run?.id),
+                        startedAt:
+                            run?.startedAt ?? run?.requestedAt ?? pendingSince,
+                        stopping: stopping,
+                        waitingForApproval: detail.pendingApprovals.isNotEmpty,
+                        waitingForInput: detail.pendingQuestions.any(
+                          (question) => question.responseMode != 'message',
+                        ),
+                      ),
 
                     // Floating status / scroll-to-bottom / subagents / queue bar
                     _FloatingControlBar(
@@ -915,6 +938,84 @@ class _ChatPageState extends State<ChatPage> {
           ),
         );
       },
+    );
+  }
+}
+
+// Keep the clock outside the reversed list. Ticks must not rebuild the feed
+// or change the reading position while a user browses older messages.
+class _TurnProgress extends StatefulWidget {
+  const _TurnProgress({
+    super.key,
+    required this.startedAt,
+    required this.stopping,
+    required this.waitingForApproval,
+    required this.waitingForInput,
+  });
+
+  final DateTime? startedAt;
+  final bool stopping;
+  final bool waitingForApproval;
+  final bool waitingForInput;
+
+  @override
+  State<_TurnProgress> createState() => _TurnProgressState();
+}
+
+class _TurnProgressState extends State<_TurnProgress> {
+  final _firstSeen = DateTime.now();
+  late final Timer _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
+  }
+
+  String _label(IceStrings strings) {
+    if (!widget.stopping) {
+      if (widget.waitingForApproval) return strings.pendingApproval;
+      if (widget.waitingForInput) return strings.awaitingInput;
+    }
+    final start = widget.startedAt ?? _firstSeen;
+    final elapsed = DateTime.now().difference(start);
+    final seconds = elapsed.isNegative ? 0 : elapsed.inSeconds;
+    final duration = seconds < 60
+        ? '${seconds}s'
+        : '${seconds ~/ 60}m ${seconds % 60}s';
+    return strings.workingRowElapsed(duration, stopping: widget.stopping);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      key: const ValueKey('turn-progress'),
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
+      child: Row(
+        children: [
+          const WorkingHaloDot(),
+          const SizedBox(width: 7),
+          Flexible(
+            child: Text(
+              _label(IceStrings.of(context)),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: IceShellColors.of(context).ink,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1613,8 +1714,7 @@ class _RunFooter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final diff = run.diffTurnCount;
-    final hasDiff = diff != null && diff > 0;
+    final diff = run.finishedDiffTurnCount;
     final elapsed =
         showElapsed && run.startedAt != null && run.completedAt != null
         ? run.completedAt!.difference(run.startedAt!)
@@ -1626,7 +1726,7 @@ class _RunFooter extends StatelessWidget {
         run.status == 'failed' &&
         ((run.error?.trim().isNotEmpty ?? false) ||
             run.providerFailure != null);
-    if (!hasDiff && !hasError && !canRetry && elapsed == null) {
+    if (diff == null && !hasError && !canRetry && elapsed == null) {
       return const SizedBox.shrink();
     }
 
@@ -1653,7 +1753,7 @@ class _RunFooter extends StatelessWidget {
                 style: TextStyle(fontSize: 12.5, color: colors.error),
               ),
             ),
-          if (hasDiff)
+          if (diff != null)
             TextButton.icon(
               style: TextButton.styleFrom(
                 alignment: Alignment.centerLeft,

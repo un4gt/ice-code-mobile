@@ -5,6 +5,7 @@ import 'package:ice_code_mobile/app/theme.dart';
 import 'package:ice_code_mobile/connection/connection.dart';
 import 'package:ice_code_mobile/features/chat/chat_page.dart';
 import 'package:ice_code_mobile/features/chat/work_log.dart';
+import 'package:ice_code_mobile/features/home/home_page.dart';
 import 'package:ice_code_mobile/features/inspect/workspace_files_sheet.dart';
 import 'package:ice_code_mobile/protocol/session.dart';
 import 'package:ice_code_mobile/protocol/snapshots.dart';
@@ -59,6 +60,8 @@ class SurfaceConnection extends Connection {
   }
 
   final sent = <(String, ModelConfigInfo?)>[];
+  @override
+  DateTime? pendingRunSince;
 
   void jumpTo(String messageId) {
     jumpToMessageId = messageId;
@@ -73,6 +76,10 @@ class SurfaceConnection extends Connection {
     ModelConfigInfo? modelOverride,
   }) async {
     sent.add((followUpMode, modelOverride));
+    if (followUpMode == 'auto') {
+      pendingRunSince = DateTime.now();
+      notifyListeners();
+    }
   }
 }
 
@@ -189,8 +196,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('本轮 Diff'), findsNothing);
+    expect(find.byTooltip('查看代码变更 Diff'), findsNothing);
     update('completed');
     await tester.pumpAndSettle();
+    expect(conn.workspace.detail.value!.latestDiffTurnCount, 2);
+    expect(find.byTooltip('查看代码变更 Diff'), findsOneWidget);
     final diff = find.text('查看本轮 Diff (#2)');
     expect(diff, findsOneWidget);
     expect(find.text('查看本轮 Diff (#3)'), findsNothing);
@@ -209,6 +219,139 @@ void main() {
         tester.getTopLeft(find.text('下一轮')).dy,
       ),
     );
+  });
+
+  testWidgets('发送后即显示 Working，等首帧和执行中只显示一行，暂停队列不显示', (tester) async {
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    void update(List<Json> runs) {
+      conn.workspace.applyDetail(
+        Transcript(detailFixture('Demo', 't0', count: 0, runs: runs)),
+      );
+    }
+
+    update([]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('此会话暂无消息'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('thread-composer-input')),
+      '发起任务',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('send-message-btn')));
+    await tester.pump();
+    final working = find.textContaining('Working ');
+    expect(working, findsOneWidget);
+    expect(find.text('此会话暂无消息'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    expect(working, findsOneWidget);
+
+    conn.pendingRunSince = null;
+    for (final status in ['starting', 'running', 'compacting']) {
+      update([
+        {'id': 'run', 'threadId': 't0', 'status': status},
+      ]);
+      await tester.pump();
+      expect(working, findsOneWidget);
+    }
+    update([
+      {'id': 'run', 'threadId': 't0', 'status': 'completed'},
+      {'id': 'next', 'threadId': 't0', 'status': 'queued', 'queueHeld': true},
+    ]);
+    await tester.pumpAndSettle();
+    expect(working, findsNothing);
+    expect(find.text('队列已暂停 (1)'), findsOneWidget);
+  });
+
+  testWidgets('分栏中上下文整理完成仍在工作，轮次结束增量才显示本轮和顶部 Diff', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    conn.workspace.applyShell(Shell(shellFixture('Demo', 2)['snapshot']));
+    const run = {
+      'id': 'run83',
+      'threadId': 't0',
+      'status': 'running',
+      'iceDiffTurnCount': 83,
+    };
+    conn.workspace.applyDetail(
+      Transcript(
+        detailFixture(
+          'Demo',
+          't0',
+          count: 0,
+          runs: [run],
+          extraItems: [
+            {
+              'id': 'progress',
+              'type': 'assistant_message',
+              'runId': 'run83',
+              'text': '仍在执行',
+            },
+            {
+              'id': 'compact',
+              'type': 'compaction',
+              'runId': 'run83',
+              'status': 'completed',
+            },
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(MaterialApp(home: HomePage(connection: conn)));
+    await tester.pumpAndSettle();
+    final progress = find.byKey(const ValueKey('turn-progress'));
+    expect(find.text('上下文整理 · 已完成'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stop-run-btn')), findsOneWidget);
+    expect(find.byIcon(Icons.difference_outlined), findsNothing);
+    expect(conn.workspace.detail.value!.latestDiffTurnCount, isNull);
+    expect(
+      find.descendant(of: progress, matching: find.textContaining('进行中 ')),
+      findsOneWidget,
+    );
+    final input = find.byKey(const ValueKey('thread-composer-input'));
+    expect(
+      tester.getBottomLeft(progress).dy,
+      lessThan(tester.getTopLeft(input).dy),
+    );
+    await tester.enterText(input, '下一条草稿');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('stop-run-btn')), findsNothing);
+    expect(progress, findsOneWidget);
+
+    void updateRun(Json fields) {
+      final sequence = conn.workspace.detail.value!.sequence;
+      conn.workspace.applyDetailDelta(
+        ThreadDelta(
+          sequence: sequence + 1,
+          prevSequence: sequence,
+          threadId: 't0',
+          changes: [
+            {
+              'type': 'run.updated',
+              'payload': {...run, ...fields},
+            },
+          ],
+        ),
+      );
+    }
+
+    updateRun({'iceStopRequested': true});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('停止中 '), findsOneWidget);
+    expect(find.byIcon(Icons.difference_outlined), findsNothing);
+    updateRun({'status': 'interrupted'});
+    await tester.pumpAndSettle();
+    expect(progress, findsNothing);
+    expect(find.text('查看本轮 Diff (#83)'), findsOneWidget);
+    expect(find.byIcon(Icons.difference_outlined), findsNWidgets(2));
   });
 
   testWidgets('打开队列后切轮不允许改投新轮，切会话不显示另一条队列', (tester) async {

@@ -1520,8 +1520,9 @@ class Transcript extends Update {
       } else if (run.isActive) {
         activeRun = run;
       }
-      if (run.diffTurnCount != null) {
-        latestDiffTurnCount = run.diffTurnCount;
+      final diff = run.finishedDiffTurnCount;
+      if (diff != null && diff > (latestDiffTurnCount ?? 0)) {
+        latestDiffTurnCount = diff;
       }
     }
     queuedRuns.sort(
