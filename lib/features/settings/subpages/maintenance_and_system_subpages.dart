@@ -9,6 +9,8 @@ import '../../../app/i18n.dart';
 import '../../../app/theme.dart';
 import '../../../connection/connection.dart';
 import '../../../protocol/snapshots.dart';
+import '../../update/update_dialog.dart';
+import '../../update/update_service.dart';
 import '../settings_shared_widgets.dart';
 
 void _showMessage(BuildContext context, String message) {
@@ -310,17 +312,18 @@ class LabsSubpage extends StatelessWidget {
 class AboutSubpage extends StatelessWidget {
   const AboutSubpage({super.key, required this.connection});
 
-  static const _version = '0.2.0';
-
   final Connection connection;
 
   @override
   Widget build(BuildContext context) {
     final isEn = IceStrings.of(context).isEn;
-    return ValueListenableBuilder<Configuration?>(
-      valueListenable: connection.workspace.config,
-      builder: (context, config, _) {
-        final envInfo = config?.environmentInfo;
+    final updates = UpdateService.shared;
+    return ListenableBuilder(
+      listenable: Listenable.merge([connection.workspace.config, updates]),
+      builder: (context, _) {
+        final envInfo = connection.workspace.config.value?.environmentInfo;
+        final version =
+            updates.installed?.toString() ?? appBuild.split('+').first;
         return SettingsSubpageScaffold(
           children: [
             SettingsGroupCard(
@@ -341,11 +344,19 @@ class AboutSubpage extends StatelessWidget {
                 SettingsActionTile(
                   icon: Icons.phone_iphone_rounded,
                   title: isEn ? 'Client version' : '客户端版本',
-                  trailing: const SettingsStatusPill(
-                    label: _version,
-                    accent: true,
-                  ),
+                  trailing: SettingsStatusPill(label: version, accent: true),
                 ),
+                if (UpdateService.supported)
+                  SettingsActionTile(
+                    icon: Icons.system_update_rounded,
+                    title: isEn ? 'Check for updates' : '检查更新',
+                    trailingText: updates.available
+                        ? 'v${updates.latest!.version}'
+                        : null,
+                    showChevron: true,
+                    onTap: () =>
+                        showUpdateDialog(context, connection.preferences),
+                  ),
                 SettingsActionTile(
                   icon: Icons.schema_outlined,
                   title: isEn ? 'Protocol schema' : '协议版本',
@@ -372,7 +383,7 @@ class AboutSubpage extends StatelessWidget {
                   onTap: () => showLicensePage(
                     context: context,
                     applicationName: appDisplayName,
-                    applicationVersion: _version,
+                    applicationVersion: version,
                   ),
                 ),
               ],

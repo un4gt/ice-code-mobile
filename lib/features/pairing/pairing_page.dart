@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import '../../app/branding.dart';
 import '../../connection/connection.dart';
 import '../../protocol/session.dart';
+import '../update/update_dialog.dart';
+import '../update/update_service.dart';
 import 'qr_scanner_page.dart';
 
 class PairingPage extends StatefulWidget {
@@ -83,9 +85,9 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _scanQr() async {
     FocusScope.of(context).unfocus();
     widget.connection.onAppInactive();
-    final scanned = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const QrScannerPage()),
-    );
+    final scanned = await Navigator.of(
+      context,
+    ).push<String>(MaterialPageRoute(builder: (_) => const QrScannerPage()));
     if (!mounted || scanned == null || scanned.isEmpty) return;
     _controller.text = scanned;
     _parse(scanned);
@@ -152,7 +154,7 @@ class _PairingPageState extends State<PairingPage> {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      const Flexible(
+                      const Expanded(
                         child: Text(
                           appDisplayName,
                           style: TextStyle(
@@ -162,6 +164,13 @@ class _PairingPageState extends State<PairingPage> {
                           ),
                         ),
                       ),
+                      if (UpdateService.supported)
+                        IconButton(
+                          tooltip: '检查更新',
+                          onPressed: () =>
+                              showUpdateDialog(context, connection.preferences),
+                          icon: const Icon(Icons.system_update_rounded),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 36),
@@ -311,7 +320,10 @@ class _PairingPageState extends State<PairingPage> {
                           ),
                         ),
                         onPressed: connection.busy ? null : _scanQr,
-                        icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                        icon: const Icon(
+                          Icons.qr_code_scanner_rounded,
+                          size: 20,
+                        ),
                         label: const Text('扫码'),
                       ),
                     ],

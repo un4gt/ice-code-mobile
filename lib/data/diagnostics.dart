@@ -48,7 +48,7 @@ class DiagnosticRecord {
 class DiagnosticsLog extends ChangeNotifier {
   DiagnosticsLog({this.capacity = 250});
 
-  static const clientBuild = '0.2.0+2';
+  static const clientBuild = appBuild;
   static const protocolVersion = 2;
 
   final int capacity;

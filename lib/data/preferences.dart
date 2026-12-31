@@ -21,6 +21,7 @@ class AppPreferences extends ChangeNotifier {
   static const _kChatTextScale = 'ice.pref.chatTextScale';
   static const _kChatBgTint = 'ice.pref.chatBgTint';
   static const _kLanguage = 'ice.pref.language';
+  static const _kCheckUpdates = 'ice.pref.checkUpdatesOnLaunch';
   static const _kHomeLayout = 'ice.pref.homeLayout';
   static const _kSplitListWidth = 'ice.pref.splitListWidth';
 
@@ -64,6 +65,7 @@ class AppPreferences extends ChangeNotifier {
   double _chatTextScale = 1.0;
   String _chatBackgroundTint = 'none'; // 'none' | 'warm' | 'slate' | 'mint'
   String _languageCode = 'zh';
+  bool _checkUpdatesOnLaunch = true;
   HomeLayoutMode _homeLayout = HomeLayoutMode.inbox;
   double? _splitListPaneWidth;
 
@@ -107,6 +109,7 @@ class AppPreferences extends ChangeNotifier {
   double get chatTextScale => _chatTextScale;
   String get chatBackgroundTint => _chatBackgroundTint;
   String get languageCode => _languageCode;
+  bool get checkUpdatesOnLaunch => _checkUpdatesOnLaunch;
   HomeLayoutMode get homeLayout => _homeLayout;
   double? get splitListPaneWidth => _splitListPaneWidth;
   bool get isEnglish => _languageCode == 'en';
@@ -167,6 +170,7 @@ class AppPreferences extends ChangeNotifier {
       );
       _chatBackgroundTint = prefs.getString(_kChatBgTint) ?? 'none';
       final lang = prefs.getString(_kLanguage);
+      _checkUpdatesOnLaunch = prefs.getBool(_kCheckUpdates) ?? true;
       if (lang == 'en' || lang == 'zh') _languageCode = lang!;
       final layout = prefs.getString(_kHomeLayout);
       _homeLayout = layout == 'projectTree'
@@ -249,6 +253,13 @@ class AppPreferences extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(key, value);
     } catch (_) {}
+  }
+
+  Future<void> setCheckUpdatesOnLaunch(bool value) async {
+    if (_checkUpdatesOnLaunch == value) return;
+    _checkUpdatesOnLaunch = value;
+    notifyListeners();
+    await _saveBool(_kCheckUpdates, value);
   }
 
   Future<void> setThemeMode(ThemeMode next) async {

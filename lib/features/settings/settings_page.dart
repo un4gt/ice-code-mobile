@@ -243,6 +243,11 @@ enum SettingsCategory {
     ],
     SettingsCategory.about => const [
       _ChildKeywordEntry(
+        en: 'Check for updates',
+        zh: '检查更新',
+        keywords: 'android release apk download update 升级 下载更新 自动更新',
+      ),
+      _ChildKeywordEntry(
         en: 'Version, protocol & open-source licenses',
         zh: '客户端版本、协议版本与开源许可证',
         keywords: 'about version protocol host license 关于 版本 协议 开源许可证',

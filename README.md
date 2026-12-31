@@ -80,7 +80,7 @@ flutter build apk --release --split-per-abi
 Windows 上可用以下 PowerShell 命令把 Base64 复制到剪贴板。粘贴到 GitHub Secrets 后清空剪贴板，避免把密钥写入仓库或日志。
 
 ```powershell
-$keyPath = Join-Path $HOME 'upload-keystore.jks'
+$keyPath = Join-Path $HOME '.android/ice-code-mobile/release.jks'
 [Convert]::ToBase64String([IO.File]::ReadAllBytes($keyPath)) | Set-Clipboard
 ```
 
@@ -88,9 +88,21 @@ $keyPath = Join-Path $HOME 'upload-keystore.jks'
 
 ### 预览和发布
 
-1. **分支预览**　在 **Actions → Android Release → Run workflow** 选择分支。通过静态分析和测试后，Artifacts 中会出现三个文件名带 `-preview-` 的 APK。此流程不使用发布密钥，也不会创建 Release。
-2. **正式发布**　更新 `pubspec.yaml` 的版本号和递增构建号，提交到 GitHub。为该提交推送与版本号匹配的标签，例如 `0.2.0+2` 对应 `v0.2.0`。工作流核对标签、签名、应用 ID、版本和每个 APK 的架构，三个包齐全后才发布。密钥缺失或检测到 Debug 证书时发布会失败。
-3. **预发布**　例如 `0.3.0-rc.1+3` 对应 `v0.3.0-rc.1`，GitHub Release 会标记为预发布。建议在 GitHub 中限制 `v*` 标签的创建和修改权限。
+1. **分支预览**　向 `main` 提交的 PR 自动运行静态分析和测试。推送到 `main` 或在 **Actions → Android Release → Run workflow** 选择分支，还会生成三个文件名带 `-preview-` 的 APK 和 `SHA256SUMS.txt`，可从 Artifacts 下载。分支构建不使用发布密钥，也不会创建 Release。
+2. **正式发布**　在待发布的提交上创建并推送 `vX.Y.Z` 标签。工作流直接从标签生成 Flutter 的 `--build-name`、`--build-number`、诊断报告版本和 APK 文件名，无需同步修改 `pubspec.yaml`。例如，推送 `v0.2.1` 后，应用版本为 `0.2.1`，基础构建号为 `4004`。
+3. **预发布**　例如 `v0.3.0-rc.1`，GitHub Release 会标记为预发布，应用内更新只跟踪正式版。建议在 GitHub 中限制 `v*` 标签的创建和修改权限。
+
+标签中的三个数字各为 0 至 999，不能有前导零。正式版的基础构建号是 `2 × (X × 1000000 + Y × 1000 + Z + 1)`。同一版本的预发布包共用比正式版小 1 的构建号，保证正式版可覆盖候选版。Flutter 分架构打包时再分别加上 `1000`（armeabi-v7a）、`2000`（arm64-v8a）或 `4000`（x86_64）。分支预览保留 `pubspec.yaml` 中的开发版本和构建号。
+
+发布前，工作流会核对签名、安装权限、应用 ID、各架构的版本号与原生库，并复验三个 APK 的 SHA-256。已有正式版时，再用上一版 arm64 APK 检查签名一致性及构建号递增。密钥缺失或检测到 Debug 证书时发布会失败。
+
+### 应用内更新
+
+Android 用户可在 **设置 → 关于 → 检查更新** 或配对页右上角手动检查，也可以在更新弹窗中关闭「启动时检查更新」。默认在首屏显示后检查，成功检查后 12 小时内跳过启动检查。手动检查不受此间隔限制。
+
+应用向 [GitHub Releases](https://github.com/un4gt/ice-code-mobile/releases) 查询最新正式版，使用独立的 HTTPS 请求和 ETag 缓存，不发送配对凭据或会话内容。仅识别 `v主版本.次版本.修订号` 标签及同一架构的 `ICE-Code-Mobile-<标签>-<架构>.apk`。没有正式版时显示「暂未发布正式版」，缺少匹配的 APK 时可以打开发布页。
+
+点击「下载更新」后，应用将 APK 流式写入私有缓存，核对文件大小及 GitHub 提供的 SHA-256。若资产没有摘要，则读取同一 Release 的 `SHA256SUMS.txt`。点击「继续安装」后再次校验文件，并由 Android 端核对包名、架构、版本、构建号和签名。首次安装可能需要在系统设置允许本应用安装未知应用，返回后可复用已下载的安装包。最后由用户在系统安装器确认。
 
 ## 代码布局
 

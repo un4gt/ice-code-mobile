@@ -11,6 +11,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        UpdateChannel(applicationContext).register(flutterEngine.dartExecutor.binaryMessenger)
         pendingSharedText = extractSharedText(intent)
         shareChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

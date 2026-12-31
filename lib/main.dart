@@ -9,6 +9,7 @@ import 'connection/connection.dart';
 import 'connection/vault.dart';
 import 'features/home/home_page.dart';
 import 'features/pairing/pairing_page.dart';
+import 'features/update/update_dialog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -102,19 +103,22 @@ class _IceAppState extends State<IceApp> {
           },
           home: connection.phase == Phase.boot
               ? const Scaffold(body: SizedBox.expand())
-              : connection.current == null
-              ? PairingPage(
-                  connection: connection,
-                  initialSharedLink: _incomingSharedLink,
-                  onConsumedSharedLink: () =>
-                      setState(() => _incomingSharedLink = null),
-                )
-              : HomePage(
-                  connection: connection,
-                  key: ValueKey((
-                    connection.current!.id,
-                    connection.environments?.active,
-                  )),
+              : UpdateOnLaunch(
+                  preferences: prefs,
+                  child: connection.current == null
+                      ? PairingPage(
+                          connection: connection,
+                          initialSharedLink: _incomingSharedLink,
+                          onConsumedSharedLink: () =>
+                              setState(() => _incomingSharedLink = null),
+                        )
+                      : HomePage(
+                          connection: connection,
+                          key: ValueKey((
+                            connection.current!.id,
+                            connection.environments?.active,
+                          )),
+                        ),
                 ),
         );
       },
