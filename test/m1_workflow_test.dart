@@ -11,6 +11,7 @@ import 'support/ice_server.dart';
 
 const _run1 = '11111111-0000-4000-8000-000000000001';
 const _run2 = '11111111-0000-4000-8000-000000000002';
+const _run3 = '11111111-0000-4000-8000-000000000003';
 const _reqApproval = '60000000-0000-4000-8000-000000000001';
 const _reqQuestion = '60000000-0000-4000-8000-000000000003';
 const _reqAsyncQuestion = '60000000-0000-4000-8000-000000000004';
@@ -238,6 +239,18 @@ void main() {
       ]);
 
       // Promote queued run to steer active run
+      final commandCount = host.dispatchedCommands.length;
+      for (final (id, activeId) in [('t1', _run1), ('t0', _run2)]) {
+        await expectLater(
+          connection.promoteQueuedToSteer(
+            targetThreadId: id,
+            queuedRunId: queuedRun.id,
+            targetRunId: activeId,
+          ),
+          throwsA(isA<IceError>()),
+        );
+      }
+      expect(host.dispatchedCommands, hasLength(commandCount));
       await connection.promoteQueuedToSteer(
         targetThreadId: 't0',
         queuedRunId: queuedRun.id,
@@ -281,6 +294,15 @@ void main() {
             'queueHeld': true,
             'iceEditablePrompt': true,
           },
+          {
+            'id': _run3,
+            'threadId': 't0',
+            'ordinal': 3,
+            'userMessageId': 'm4',
+            'status': 'queued',
+            'queuePosition': 2,
+            'queueHeld': true,
+          },
         ],
       );
       host.pushThreadUpdate('t0', heldAndRetryFixture);
@@ -291,13 +313,91 @@ void main() {
       await connection.startQueuedRun(targetThreadId: 't0', runId: _run2);
       expect(host.dispatchedCommands.last['type'], 'queued-run.start');
 
-      await connection.cancelQueuedRun(targetThreadId: 't0', runId: _run2);
+      await until(
+        () => connection.workspace.detail.value?.activeRun?.id == _run2,
+      );
+      await expectLater(
+        connection.cancelQueuedRun(targetThreadId: 't0', runId: _run2),
+        throwsA(isA<IceError>()),
+      );
+      await connection.cancelQueuedRun(targetThreadId: 't0', runId: _run3);
       expect(host.dispatchedCommands.last['type'], 'queued-run.cancel');
+      expect(host.dispatchedCommands.last['runId'], _run3);
 
       await connection.retryUnsentRun(targetThreadId: 't0', runId: _run1);
       expect(host.dispatchedCommands.last['type'], 'message.retry-unsent');
     },
   );
+
+  test('CLI 排队在上一轮结束后未收到后续增量时，只刷新当前详情一次，不代替服务端投递', () async {
+    ObjectMap snapshot(int sequence, String first, String second) {
+      final data = detailFixture(
+        'Windows',
+        't0',
+        count: 0,
+        sequence: sequence,
+        runs: [
+          {'id': _run1, 'threadId': 't0', 'status': first, 'ordinal': 1},
+          {
+            'id': _run2,
+            'threadId': 't0',
+            'status': second,
+            'ordinal': 2,
+            'userMessageId': 'external',
+            'queuePosition': 1,
+          },
+        ],
+        extraItems: [
+          if (second == 'running')
+            {
+              'id': 'prompt',
+              'type': 'user_message',
+              'messageId': 'external',
+              'runId': _run2,
+            },
+        ],
+      );
+      data['projection']['messages'] = [
+        {
+          'id': 'external',
+          'threadId': 't0',
+          'role': 'user',
+          'createdBy': 'agent',
+          'creationSource': 'mcp',
+          'runId': _run2,
+          'text': '外部补充',
+        },
+      ];
+      return data;
+    }
+
+    host.customThreads['t0'] = snapshot(10, 'running', 'queued');
+    await pairAndWait();
+    connection.openThread('t0');
+    await until(() => connection.workspace.detail.value != null);
+    final before = connection.workspace.detail.value!;
+    expect(before.queuedRuns.single.id, _run2);
+    expect(before.messages['external']!.isEditableUserQueueMessage, isFalse);
+    expect(before.rows, isEmpty);
+    host.pushThreadUpdate('t0', snapshot(11, 'completed', 'queued'));
+    await until(() => connection.workspace.detail.value?.sequence == 11);
+    host.customThreads['t0'] = snapshot(12, 'completed', 'running');
+    await until(() => connection.workspace.detail.value?.sequence == 12);
+    final latest = connection.workspace.detail.value!;
+    expect(latest.activeRun?.id, _run2);
+    expect(latest.queuedRuns, isEmpty);
+    expect(latest.rows.values.single.text, '外部补充');
+    final held = snapshot(13, 'completed', 'queued');
+    held['projection']['runs'][1]['queueHeld'] = true;
+    host.pushThreadUpdate('t0', held);
+    await until(() => connection.workspace.detail.value?.queueHeld == true);
+    await Future<void>.delayed(const Duration(milliseconds: 850));
+    expect(
+      host.tags.where((op) => op == 'orchestration.subscribeThread'),
+      hasLength(2),
+    );
+    expect(host.dispatchedCommands, isEmpty);
+  });
 
   test('写入中断对账：服务端已落库时不重发并保留新草稿；未落库时可安全恢复为草稿 (P0-08)', () async {
     await pairAndWait();

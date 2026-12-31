@@ -52,8 +52,9 @@ class _ChatPageState extends State<ChatPage> {
   final _visible = <RowId, GlobalKey>{};
   final expanded = <RowId>{};
   late final source = widget.connection.workspace.detail;
-  List<RowId> keys = const [];
-  final _indexById = <RowId, int>{};
+  // Message keys and turn summaries occupy separate slots in the reversed list.
+  final _feed = <LocalKey>[];
+  final _indexByKey = <LocalKey, int>{};
   final _groups = <RowId, List<RowId>>{};
   final _lastReplyByRun = <(String, String), RowId>{};
   final _workHeaders = <RowId, Duration?>{};
@@ -112,16 +113,18 @@ class _ChatPageState extends State<ChatPage> {
     if (jumpMsg != null) {
       final detail = source.value;
       if (detail != null) {
-        final idx = keys.indexWhere(
-          (k) => detail.rows[k]?.messageId == jumpMsg,
+        final idx = _feed.indexWhere(
+          (key) =>
+              key is ValueKey<RowId> &&
+              detail.rows[key.value]?.messageId == jumpMsg,
         );
         if (idx >= 0) {
           widget.connection.clearJumpTarget();
           _pendingJump = null;
         }
-        if (idx >= 0 && keys.length > 1) {
+        if (idx >= 0 && _feed.length > 1) {
           final target =
-              (_scroll.position.maxScrollExtent * (idx / (keys.length - 1)))
+              (_scroll.position.maxScrollExtent * (idx / (_feed.length - 1)))
                   .clamp(0.0, _scroll.position.maxScrollExtent);
           _scroll.jumpTo(target);
           return;
@@ -199,14 +202,16 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _rebuildFeed() {
-    final data = source.value;
+    final snapshot = source.value;
+    final data = snapshot?.threadId == widget.threadId ? snapshot : null;
     _pendingJump = widget.connection.jumpToMessageId;
     _layout = data?.layoutIdentity;
     _groups.clear();
     _lastReplyByRun.clear();
     _workHeaders.clear();
     _summarizedRuns.clear();
-    _indexById.clear();
+    _feed.clear();
+    _indexByKey.clear();
     _latestRow = null;
     final visible = <RowId>[];
     if (data != null) {
@@ -323,14 +328,37 @@ class _ChatPageState extends State<ChatPage> {
       }
       flushGroup();
       _openGroups.removeWhere((key) => !_groups.containsKey(key));
+
+      // Only the last visible row of a local turn owns its summary. A steer or
+      // interleaved tool result must not duplicate it or move it to a new turn.
+      final seenRuns = <String>{};
+      for (final id in visible.reversed) {
+        final runId = data.rows[id]!.runId;
+        if (id.source == widget.threadId &&
+            runId != null &&
+            seenRuns.add(runId)) {
+          final run = data.runsById[runId];
+          if (run != null &&
+              run.isFinished &&
+              (run.threadId.isEmpty || run.threadId == widget.threadId) &&
+              ((run.diffTurnCount ?? 0) > 0 ||
+                  run.status == 'failed' ||
+                  run.canRetryUnsent ||
+                  (!_summarizedRuns.contains(runId) &&
+                      run.startedAt != null &&
+                      run.completedAt != null))) {
+            _feed.add(ValueKey<String>(runId));
+          }
+        }
+        _feed.add(ValueKey<RowId>(id));
+      }
     } else {
       _openGroups.clear();
       _foldedRuns.clear();
       expanded.clear();
     }
-    keys = visible.reversed.toList();
-    for (final (index, id) in keys.indexed) {
-      _indexById[id] = index;
+    for (final (index, key) in _feed.indexed) {
+      _indexByKey[key] = index;
     }
   }
 
@@ -434,13 +462,19 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _openQueueSheet() {
+    final connection = widget.connection;
+    final threadId = widget.threadId;
+    final generation = connection.generation;
+    final targetRunId = source.value?.activeRun?.id;
     showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
       builder: (_) => ThreadQueueSheet(
-        connection: widget.connection,
-        threadId: widget.threadId,
+        connection: connection,
+        threadId: threadId,
+        generation: generation,
+        targetRunId: targetRunId,
       ),
     );
   }
@@ -466,7 +500,7 @@ class _ChatPageState extends State<ChatPage> {
       );
     }
     final hasHistory = source.value?.hasMoreHistory == true;
-    if (source.value == null || (keys.isEmpty && !hasHistory)) {
+    if (source.value == null || (_feed.isEmpty && !hasHistory)) {
       return ValueListenableBuilder<Transcript?>(
         valueListenable: source,
         builder: (_, data, _) => Center(
@@ -483,14 +517,11 @@ class _ChatPageState extends State<ChatPage> {
         key: const ValueKey('timeline'),
         controller: _scroll,
         reverse: true,
-        itemCount: keys.length + (hasHistory ? 1 : 0),
+        itemCount: _feed.length + (hasHistory ? 1 : 0),
         padding: EdgeInsets.fromLTRB(inset, 12, inset, 4),
-        findChildIndexCallback: (key) {
-          if (key is! ValueKey<RowId>) return null;
-          return _indexById[key.value];
-        },
+        findChildIndexCallback: (key) => _indexByKey[key],
         itemBuilder: (context, index) {
-          if (index == keys.length) {
+          if (index == _feed.length) {
             final isEn = IceStrings.of(context).isEn;
             final failed = connection.historyError != null;
             return Center(
@@ -513,7 +544,19 @@ class _ChatPageState extends State<ChatPage> {
               ),
             );
           }
-          final id = keys[index];
+          final key = _feed[index];
+          if (key is ValueKey<String>) {
+            final run = source.value!.runsById[key.value]!;
+            return _RunFooter(
+              key: key,
+              connection: connection,
+              threadId: widget.threadId,
+              run: run,
+              showElapsed: !_summarizedRuns.contains(run.id),
+              onOpenDiff: _openDiff,
+            );
+          }
+          final id = (key as ValueKey<RowId>).value;
           return Slice<Transcript?, (TimelineRow?, ProjectedRun?, String?)>(
             source,
             (data) {
@@ -524,11 +567,6 @@ class _ChatPageState extends State<ChatPage> {
             (tuple) {
               final (row, run, projectId) = tuple;
               if (row == null) return const SizedBox.shrink();
-              final nextKey = index == 0 ? null : keys[index - 1];
-              final isLastItemOfRun =
-                  row.runId != null &&
-                  (nextKey?.source != row.key.source ||
-                      source.value?.rows[nextKey]?.runId != row.runId);
               final group = _groups[id];
               final localRun = row.key.source == widget.threadId ? run : null;
               return _TimelineEntryWidget(
@@ -536,8 +574,6 @@ class _ChatPageState extends State<ChatPage> {
                 threadId: widget.threadId,
                 projectId: projectId,
                 row: row,
-                run: isLastItemOfRun ? localRun : null,
-                showElapsed: !_summarizedRuns.contains(localRun?.id),
                 workHeader: _workHeaders.containsKey(id)
                     ? RunWorkHeader(
                         duration: _workHeaders[id],
@@ -563,7 +599,6 @@ class _ChatPageState extends State<ChatPage> {
                 visible: _visible,
                 expanded: expanded,
                 onToggle: _anchor,
-                onOpenDiff: _openDiff,
                 onOpenFile:
                     projectId == null || row.key.source != widget.threadId
                     ? null
@@ -574,7 +609,7 @@ class _ChatPageState extends State<ChatPage> {
                 },
               );
             },
-            key: ValueKey(id),
+            key: key,
           );
         },
       ),
@@ -596,6 +631,9 @@ class _ChatPageState extends State<ChatPage> {
       builder: (context, _) {
         final env = connection.environments?.selectedDisplayLabel ?? '';
         final detail = source.value;
+        if (detail != null && detail.threadId != widget.threadId) {
+          return const SizedBox.shrink();
+        }
         final hasOperateGrant = connection.grant?.canOperate ?? false;
         final pendingOutbox = connection.pendingSendsForThread(widget.threadId);
         final projectId =
@@ -1081,8 +1119,6 @@ class _TimelineEntryWidget extends StatefulWidget {
     required this.threadId,
     required this.projectId,
     required this.row,
-    required this.run,
-    required this.showElapsed,
     required this.workHeader,
     required this.showReplyActions,
     required this.visible,
@@ -1093,7 +1129,6 @@ class _TimelineEntryWidget extends StatefulWidget {
     required this.toggleRun,
     required this.expanded,
     required this.onToggle,
-    required this.onOpenDiff,
     required this.onOpenFile,
     required this.onOpenSubagent,
   });
@@ -1102,8 +1137,6 @@ class _TimelineEntryWidget extends StatefulWidget {
   final String threadId;
   final String? projectId;
   final TimelineRow row;
-  final ProjectedRun? run;
-  final bool showElapsed;
   final Widget? workHeader;
   final bool showReplyActions;
   final Map<RowId, GlobalKey> visible;
@@ -1114,7 +1147,6 @@ class _TimelineEntryWidget extends StatefulWidget {
   final VoidCallback? toggleRun;
   final Set<RowId> expanded;
   final VoidCallback onToggle;
-  final void Function(int turnCount, {bool full}) onOpenDiff;
   final ValueChanged<String>? onOpenFile;
   final ValueChanged<SubagentInfo> onOpenSubagent;
 
@@ -1150,6 +1182,10 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
       row,
     );
     final message = !hidden && !privateRequest && (user || assistant || plan);
+    final imagesFirst = user && row.attachments.any((file) => file.isImage);
+    final belowText = imagesFirst
+        ? row.attachments.where((file) => !file.isImage).toList()
+        : row.attachments;
     final isExpanded = widget.expanded.contains(row.key);
     const maxParagraph = 32768;
     final long = row.text.length > 1200;
@@ -1263,6 +1299,14 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
                   ],
                 ),
               ),
+            if (imagesFirst)
+              MessageAttachments(
+                connection: widget.connection,
+                attachments: row.attachments
+                    .where((file) => file.isImage)
+                    .toList(),
+                aboveText: true,
+              ),
             if (displayBody.isNotEmpty)
               Semantics(
                 container: true,
@@ -1308,10 +1352,10 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
                         onOpenWorkspaceFile: widget.onOpenFile,
                       ),
               ),
-            if (row.attachments.isNotEmpty || row.context != null)
+            if (belowText.isNotEmpty || row.context != null)
               MessageAttachments(
                 connection: widget.connection,
-                attachments: row.attachments,
+                attachments: belowText,
                 messageContext: row.context,
                 onOpenFile: widget.onOpenFile,
               ),
@@ -1394,9 +1438,6 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
 
           if (message && (user || plan || widget.showReplyActions))
             _buildMessageActions(context, attribution),
-
-          // Per-Run footer: Turn Diff button, error diagnostics, & retry-unsent
-          if (widget.run != null) _buildRunFooter(context, widget.run!),
         ],
       ),
     );
@@ -1551,17 +1592,36 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
       ),
     );
   }
+}
 
-  Widget _buildRunFooter(BuildContext context, ProjectedRun run) {
+class _RunFooter extends StatelessWidget {
+  const _RunFooter({
+    super.key,
+    required this.connection,
+    required this.threadId,
+    required this.run,
+    required this.showElapsed,
+    required this.onOpenDiff,
+  });
+
+  final Connection connection;
+  final String threadId;
+  final ProjectedRun run;
+  final bool showElapsed;
+  final ValueChanged<int> onOpenDiff;
+
+  @override
+  Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final hasDiff = run.diffTurnCount != null;
+    final diff = run.diffTurnCount;
+    final hasDiff = diff != null && diff > 0;
     final elapsed =
-        widget.showElapsed && run.startedAt != null && run.completedAt != null
+        showElapsed && run.startedAt != null && run.completedAt != null
         ? run.completedAt!.difference(run.startedAt!)
         : null;
     final canRetry =
         run.canRetryUnsent &&
-        widget.connection.workspace.detail.value?.retryableRun?.id == run.id;
+        connection.workspace.detail.value?.retryableRun?.id == run.id;
     final hasError =
         run.status == 'failed' &&
         ((run.error?.trim().isNotEmpty ?? false) ||
@@ -1575,7 +1635,7 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
         : (run.error ?? '本轮执行失败');
 
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1593,47 +1653,41 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
                 style: TextStyle(fontSize: 12.5, color: colors.error),
               ),
             ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (elapsed != null && !elapsed.isNegative)
-                Text(
-                  '${activityStatus(run.status)} · ${elapsed.inMinutes} 分 ${elapsed.inSeconds % 60} 秒',
-                  style: TextStyle(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 12,
-                  ),
-                ),
-              if (hasDiff)
-                ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.difference_outlined, size: 15),
-                  label: Text('查看本轮 Diff (#${run.diffTurnCount})'),
-                  onPressed: () => widget.onOpenDiff(run.diffTurnCount!),
-                ),
-              if (canRetry && widget.connection.canOperate)
-                ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.replay_rounded, size: 15),
-                  label: const Text('重试未发出消息'),
-                  onPressed: () async {
-                    try {
-                      await widget.connection.retryUnsentRun(
-                        targetThreadId: widget.threadId,
-                        runId: run.id,
-                      );
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(
-                          context,
-                        ).showSnackBar(SnackBar(content: Text(e.toString())));
-                      }
-                    }
-                  },
-                ),
-            ],
-          ),
+          if (hasDiff)
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+              ),
+              icon: const Icon(Icons.difference_outlined, size: 18),
+              label: Text('查看本轮 Diff (#$diff)'),
+              onPressed: () => onOpenDiff(diff),
+            ),
+          if (elapsed != null && !elapsed.isNegative)
+            Text(
+              '${activityStatus(run.status)} · ${elapsed.inMinutes} 分 ${elapsed.inSeconds % 60} 秒',
+              style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+            ),
+          if (canRetry && connection.canOperate)
+            ActionChip(
+              visualDensity: VisualDensity.compact,
+              avatar: const Icon(Icons.replay_rounded, size: 15),
+              label: const Text('重试未发出消息'),
+              onPressed: () async {
+                try {
+                  await connection.retryUnsentRun(
+                    targetThreadId: threadId,
+                    runId: run.id,
+                  );
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text(e.toString())));
+                  }
+                }
+              },
+            ),
         ],
       ),
     );

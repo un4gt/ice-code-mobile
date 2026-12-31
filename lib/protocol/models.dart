@@ -752,7 +752,22 @@ class ProjectedRun {
   bool get isActive =>
       const {'starting', 'running', 'waiting', 'compacting'}.contains(status);
 
-  bool get isQueued => status == 'queued' || queuePosition != null;
+  bool get isQueued =>
+      status == 'queued' || (status == 'idle' && queuePosition != null);
+
+  bool get isFinished =>
+      !isActive &&
+      !isQueued &&
+      (completedAt != null ||
+          const {
+            'completed',
+            'succeeded',
+            'failed',
+            'interrupted',
+            'cancelled',
+            'canceled',
+            'stopped',
+          }.contains(status));
 
   factory ProjectedRun.fromJson(Json json) => ProjectedRun(
     id: json['id']?.toString() ?? '',
@@ -814,11 +829,16 @@ class ProjectedMessage {
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
-  bool get isEditableUserQueueMessage =>
+  bool get isQueuePrompt =>
       role == 'user' &&
-      createdBy == 'user' &&
       !isDelegatedCompletion &&
-      !id.startsWith('ice-task-completion:');
+      !id.startsWith('ice-task-completion:') &&
+      (createdBy == 'user' ||
+          createdBy == 'guest' ||
+          (createdBy == 'agent' &&
+              const {'cli', 'mcp', 'server'}.contains(creationSource)));
+
+  bool get isEditableUserQueueMessage => isQueuePrompt && createdBy == 'user';
 
   ProjectedMessage copyWith({
     String? text,

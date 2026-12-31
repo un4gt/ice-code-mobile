@@ -93,6 +93,7 @@ class Connection extends ChangeNotifier {
   Rpc? _rpc;
   Uint8List? _cipherKey;
   Timer? _retry, _expiry, _stable, _backgroundTimer;
+  Timer? _queueRefresh;
   final Map<String, Timer> _draftDebounce = {};
   String? _subscription;
   String? _shellSubscription;
@@ -736,6 +737,8 @@ class Connection extends ChangeNotifier {
   // A fresh snapshot may reuse the same thread, sequence and cursor. Only
   // deltas and history pages belong to the existing window.
   void _resetHistory() {
+    _queueRefresh?.cancel();
+    _queueRefresh = null;
     _detailWindow++;
     loadingHistory = false;
     historyError = null;
@@ -861,12 +864,56 @@ class Connection extends ChangeNotifier {
     bool valid() =>
         _active(generation) && _subscription == sub && threadId == id;
 
-    void applyActiveTranscript(Transcript transcript) {
+    void applyActiveTranscript(Transcript transcript, Transcript? previous) {
       stoppingRunIds.removeWhere((runId) => transcript.activeRun?.id != runId);
       respondingRequestIds.removeWhere(
         (reqId) => transcript.runtimeRequests[reqId]?.isPending != true,
       );
       unawaited(_reconcilePendingSendsWithTranscript(transcript));
+
+      // Delivery belongs to the server. A run update and the now-visible
+      // prompt can arrive separately. Only re-read this subscription once
+      // if the transition still looks incomplete after the follow-up events.
+      if (previous == null ||
+          previous.threadId != id ||
+          identical(previous.layoutIdentity, transcript.layoutIdentity)) {
+        return;
+      }
+      final ended = previous.activeRun != null && transcript.activeRun == null;
+      final started = transcript.activeRun;
+      final fromQueue =
+          started != null &&
+          previous.queuedRuns.any((run) => run.id == started.id);
+      bool needsRefresh(Transcript current) {
+        if (ended &&
+            current.activeRun == null &&
+            !current.queueHeld &&
+            current.queuedRuns.isNotEmpty) {
+          return true;
+        }
+        return fromQueue &&
+            current.activeRun?.id == started.id &&
+            !current.rows.values.any(
+              (row) =>
+                  row.key.source == id &&
+                  row.type == 'user_message' &&
+                  (row.runId == started.id ||
+                      row.messageId == started.userMessageId),
+            );
+      }
+
+      if ((ended || fromQueue) && needsRefresh(transcript)) {
+        _queueRefresh?.cancel();
+        _queueRefresh = Timer(const Duration(milliseconds: 750), () {
+          if (!valid()) return;
+          final current = workspace.detail.value;
+          if (current != null &&
+              current.threadId == id &&
+              needsRefresh(current)) {
+            _resubscribeThread('queue_transition');
+          }
+        });
+      }
     }
 
     sub = rpc.subscribe(
@@ -883,10 +930,14 @@ class Connection extends ChangeNotifier {
                   event.projectId) {
             throw const IceError('会话身份不一致，请返回目录');
           }
-          if (_applyDetailSnapshot(event)) applyActiveTranscript(event);
+          final previous = workspace.detail.value;
+          if (_applyDetailSnapshot(event)) {
+            applyActiveTranscript(event, previous);
+          }
           return;
         }
         if (event is ThreadDelta) {
+          final previous = workspace.detail.value;
           final outcome = workspace.applyDetailDelta(event);
           if (outcome == DeltaOutcome.resyncRequired) {
             _resubscribeThread('sequence_gap');
@@ -900,7 +951,7 @@ class Connection extends ChangeNotifier {
               leaveThread();
               return;
             }
-            applyActiveTranscript(updated);
+            applyActiveTranscript(updated, previous);
           }
         }
       },
@@ -1321,7 +1372,9 @@ class Connection extends ChangeNotifier {
       throw const IceError('当前处于只读或离线状态，无法发送消息');
     }
     final detail = workspace.detail.value;
-    if (detail == null || detail.threadId != targetThreadId) {
+    if (detail == null ||
+        detail.threadId != targetThreadId ||
+        threadId != targetThreadId) {
       throw const IceError('会话快照尚未同步完成，请稍候再试');
     }
 
@@ -1344,17 +1397,26 @@ class Connection extends ChangeNotifier {
     }
     if (!_active(gen)) throw const IceError('环境已切换，取消发送');
 
-    final activeRun = detail.activeRun;
+    final latest = workspace.detail.value;
+    if (threadId != targetThreadId ||
+        latest == null ||
+        latest.threadId != targetThreadId) {
+      throw const IceError('会话已切换，消息保留在原会话草稿中');
+    }
+    final activeRun = latest.activeRun;
     final Json dispatchMode;
     final String dispatchKind;
-    if (activeRun != null) {
-      if (followUpMode == 'steer' && detail.supportsActiveSteering) {
-        dispatchMode = {'type': 'steer_active', 'targetRunId': activeRun.id};
-        dispatchKind = 'steer_active';
-      } else {
-        dispatchMode = const {'type': 'queue_after_active'};
-        dispatchKind = 'queue_after_active';
+    if (followUpMode == 'steer') {
+      if (activeRun == null ||
+          activeRun.id != detail.activeRun?.id ||
+          !latest.supportsActiveSteering) {
+        throw const IceError('当前轮已变化，请重新选择发送方式');
       }
+      dispatchMode = {'type': 'steer_active', 'targetRunId': activeRun.id};
+      dispatchKind = 'steer_active';
+    } else if (activeRun != null) {
+      dispatchMode = const {'type': 'queue_after_active'};
+      dispatchKind = 'queue_after_active';
     } else {
       dispatchMode = const {'type': 'start_immediately'};
       dispatchKind = 'start_immediately';
@@ -1827,11 +1889,24 @@ class Connection extends ChangeNotifier {
     }
   }
 
+  Transcript _requireQueuedRun(String targetThreadId, String runId) {
+    final detail = workspace.detail.value;
+    if (threadId != targetThreadId ||
+        detail == null ||
+        detail.threadId != targetThreadId ||
+        _threadEnvironment != environments?.active ||
+        !detail.queuedRuns.any((run) => run.id == runId)) {
+      throw const IceError('会话或队列已变化，请重新打开队列');
+    }
+    return detail;
+  }
+
   Future<void> cancelQueuedRun({
     required String targetThreadId,
     required String runId,
   }) async {
     if (!canOperate || _rpc == null) throw const IceError('当前连接无权限操作队列');
+    _requireQueuedRun(targetThreadId, runId);
     await _rpc!.dispatchCommand({
       'type': 'queued-run.cancel',
       'threadId': targetThreadId,
@@ -1844,6 +1919,9 @@ class Connection extends ChangeNotifier {
     required String runId,
   }) async {
     if (!canOperate || _rpc == null) throw const IceError('当前连接无权限启动队列');
+    if (_requireQueuedRun(targetThreadId, runId).activeRun != null) {
+      throw const IceError('当前已有运行中的轮次');
+    }
     await _rpc!.dispatchCommand({
       'type': 'queued-run.start',
       'threadId': targetThreadId,
@@ -1859,6 +1937,12 @@ class Connection extends ChangeNotifier {
     Object? context,
   }) async {
     if (!canOperate || _rpc == null) throw const IceError('当前连接无权限编辑排队消息');
+    final detail = _requireQueuedRun(targetThreadId, runId);
+    final run = detail.runsById[runId]!;
+    if (detail.messages[run.userMessageId]?.isEditableUserQueueMessage !=
+        true) {
+      throw const IceError('该排队消息不可编辑');
+    }
     await _rpc!.dispatchCommand({
       'type': 'queued-run.edit',
       'threadId': targetThreadId,
@@ -1876,6 +1960,10 @@ class Connection extends ChangeNotifier {
     required String targetRunId,
   }) async {
     if (!canOperate || _rpc == null) throw const IceError('当前连接无权限插入当前轮');
+    final detail = _requireQueuedRun(targetThreadId, queuedRunId);
+    if (!detail.canPromoteToSteer(detail.runsById[queuedRunId]!, targetRunId)) {
+      throw const IceError('目标轮次已变化或不支持插入，请重新打开队列');
+    }
     await _rpc!.dispatchCommand({
       'type': 'queued-message.promote-to-steer',
       'threadId': targetThreadId,

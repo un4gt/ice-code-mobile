@@ -1507,10 +1507,14 @@ class Transcript extends Update {
     latestDiffTurnCount = null;
     queueHeld = false;
     for (final run in runs) {
-      if (run.queueHeld) queueHeld = true;
+      if (run.threadId.isNotEmpty && run.threadId != threadId) continue;
       if (run.isQueued) {
+        if (run.queueHeld) queueHeld = true;
         final msg = messages[run.userMessageId];
-        if (msg == null || msg.isEditableUserQueueMessage) {
+        if (msg == null ||
+            (msg.isQueuePrompt &&
+                (msg.threadId.isEmpty || msg.threadId == threadId) &&
+                (msg.runId.isEmpty || msg.runId == run.id))) {
           queuedRuns.add(run);
         }
       } else if (run.isActive) {
@@ -1532,6 +1536,19 @@ class Transcript extends Update {
         retryableRun = lastFinished;
       }
     }
+  }
+
+  bool canPromoteToSteer(ProjectedRun queued, String targetRunId) {
+    final active = activeRun;
+    return active != null &&
+        active.id == targetRunId &&
+        supportsActiveSteering &&
+        queuedRuns.contains(queued) &&
+        !queued.freshContext &&
+        (queued.steerWhenReadyRunId == null ||
+            queued.steerWhenReadyRunId == targetRunId) &&
+        queued.providerInstanceId == active.providerInstanceId &&
+        queued.modelSelection.model == active.modelSelection.model;
   }
 
   void _recomputeProviderDerivedState() {
@@ -1664,6 +1681,7 @@ class Transcript extends Update {
     var textOnly = true;
 
     final nextRows = Map<RowId, TimelineRow>.of(rows);
+    final queuedPrompts = <RowId>{};
     final nextRowPositions = Map<RowId, int>.of(_rowPositions);
     var rowPositionsDirty = false;
     final nextRuns = List<ProjectedRun>.of(runs);
@@ -1890,12 +1908,17 @@ class Transcript extends Update {
                 resetRev;
           }
           final explicitVisible = change['visible'] as bool?;
-          final isQueuedTurnPrompt =
+          // A queued prompt may precede run.updated in the same delta. Only
+          // infer visibility from the final run state when the server omits it.
+          if (explicitVisible == null &&
+              srcThread == threadId &&
               rawItem['type'] == 'user_message' &&
-              rawItem['inputIntent'] == 'queued_turn' &&
-              nextRuns.any((r) => r.id == rawItem['runId'] && r.isQueued);
-          if (explicitVisible == false ||
-              (explicitVisible == null && isQueuedTurnPrompt)) {
+              rawItem['inputIntent'] == 'queued_turn') {
+            queuedPrompts.add(key);
+          } else {
+            queuedPrompts.remove(key);
+          }
+          if (explicitVisible == false) {
             nextRows.remove(key);
             nextRowPositions.remove(key);
           } else {
@@ -2114,6 +2137,18 @@ class Transcript extends Update {
       }
     }
 
+    if (queuedPrompts.isNotEmpty) {
+      final waiting = {
+        for (final run in nextRuns)
+          if (run.isQueued) run.id,
+      };
+      for (final key in queuedPrompts) {
+        if (waiting.contains(nextRows[key]?.runId)) {
+          nextRows.remove(key);
+          nextRowPositions.remove(key);
+        }
+      }
+    }
     if (rowPositionsDirty && nextRows.length > 1) {
       final entries = nextRows.entries.toList();
       final indexed = <({int index, MapEntry<RowId, TimelineRow> entry})>[

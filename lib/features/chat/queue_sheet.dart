@@ -16,10 +16,14 @@ class ThreadQueueSheet extends StatefulWidget {
     super.key,
     required this.connection,
     required this.threadId,
+    required this.generation,
+    required this.targetRunId,
   });
 
   final Connection connection;
   final String threadId;
+  final int generation;
+  final String? targetRunId;
 
   @override
   State<ThreadQueueSheet> createState() => _ThreadQueueSheetState();
@@ -27,6 +31,11 @@ class ThreadQueueSheet extends StatefulWidget {
 
 class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
   String? _busyRunId;
+
+  bool get _isCurrent =>
+      widget.connection.generation == widget.generation &&
+      widget.connection.threadId == widget.threadId &&
+      widget.connection.workspace.detail.value?.threadId == widget.threadId;
 
   Future<void> _editQueued(
     BuildContext context,
@@ -89,7 +98,7 @@ class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
         ),
       ),
     );
-    if (!context.mounted || saved != true) return;
+    if (!context.mounted || saved != true || !_isCurrent) return;
     setState(() => _busyRunId = run.id);
     try {
       await widget.connection.editQueuedRun(
@@ -115,6 +124,7 @@ class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
     String runId,
     Future<void> Function() action,
   ) async {
+    if (!_isCurrent || _busyRunId != null) return;
     setState(() => _busyRunId = runId);
     try {
       await action();
@@ -132,14 +142,25 @@ class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return ValueListenableBuilder<Transcript?>(
-      valueListenable: widget.connection.workspace.detail,
-      builder: (context, detail, _) {
-        final queued = detail?.queuedRuns ?? const <ProjectedRun>[];
-        final activeRun = detail?.activeRun;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        widget.connection,
+        widget.connection.workspace.detail,
+      ]),
+      builder: (context, _) {
+        if (!_isCurrent) {
+          final route = ModalRoute.of(context);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && route != null && route.isCurrent && !_isCurrent) {
+              Navigator.of(context).pop();
+            }
+          });
+          return const SizedBox.shrink();
+        }
+        final detail = widget.connection.workspace.detail.value!;
+        final queued = detail.queuedRuns;
+        final activeRun = detail.activeRun;
         final canOperate = widget.connection.canOperate;
-        final canSteerBase =
-            activeRun != null && (detail?.supportsActiveSteering ?? false);
 
         return SafeArea(
           child: Padding(
@@ -161,7 +182,7 @@ class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
                     ),
                   ],
                 ),
-                if (detail?.queueHeld == true) ...[
+                if (detail.queueHeld) ...[
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(10),
@@ -194,15 +215,14 @@ class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
                       separatorBuilder: (_, _) => const Divider(height: 16),
                       itemBuilder: (context, index) {
                         final run = queued[index];
-                        final msg = detail?.messages[run.userMessageId];
-                        final busy = _busyRunId == run.id;
+                        final msg = detail.messages[run.userMessageId];
+                        final busy = _busyRunId != null;
                         final canStartNow = canOperate && activeRun == null;
                         final canPromoteSteer =
                             canOperate &&
-                            canSteerBase &&
-                            !run.freshContext &&
-                            run.modelSelection.model ==
-                                activeRun.modelSelection.model;
+                            activeRun != null &&
+                            activeRun.id == widget.targetRunId &&
+                            detail.canPromoteToSteer(run, activeRun.id);
 
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -288,12 +308,14 @@ class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
                                             ),
                                       child: const Text('插入当前轮'),
                                     ),
-                                  OutlinedButton(
-                                    onPressed: busy
-                                        ? null
-                                        : () => _editQueued(context, run, msg),
-                                    child: const Text('编辑'),
-                                  ),
+                                  if (msg?.isEditableUserQueueMessage == true)
+                                    OutlinedButton(
+                                      onPressed: busy
+                                          ? null
+                                          : () =>
+                                                _editQueued(context, run, msg),
+                                      child: const Text('编辑'),
+                                    ),
                                   TextButton(
                                     style: TextButton.styleFrom(
                                       foregroundColor: colors.error,

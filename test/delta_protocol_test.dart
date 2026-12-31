@@ -9,6 +9,68 @@ import 'connection_test.dart' show MemoryVault, until;
 import 'support/ice_server.dart';
 
 void main() {
+  test('同一批次的 queued_turn 以最终轮次状态决定可见性，显式可见标志优先', () {
+    const queued = {
+      'id': 'r2',
+      'threadId': 't0',
+      'userMessageId': 'm2',
+      'status': 'queued',
+      'queuePosition': 1,
+    };
+    final initial = Transcript(
+      detailFixture('Win', 't0', count: 0, runs: [queued]),
+    );
+    const prompt = {
+      'type': 'turn-item.updated',
+      'payload': {
+        'id': 'prompt',
+        'threadId': 't0',
+        'runId': 'r2',
+        'type': 'user_message',
+        'messageId': 'm2',
+        'inputIntent': 'queued_turn',
+        'text': 'CLI 消息',
+      },
+    };
+    final started = {
+      'type': 'run.updated',
+      'payload': {...queued, 'status': 'running'},
+    };
+    Transcript apply(List<Json> changes) => initial
+        .applyDelta(
+          ThreadDelta(
+            sequence: 2,
+            prevSequence: 1,
+            threadId: 't0',
+            changes: changes,
+          ),
+        )
+        .transcript;
+    expect(apply([prompt]).rows, isEmpty);
+    for (final changes in [
+      [prompt, started],
+      [started, prompt],
+    ]) {
+      final next = apply(changes);
+      expect(next.activeRun?.id, 'r2');
+      expect(next.queuedRuns, isEmpty);
+      expect(next.rows.values.single.text, 'CLI 消息');
+    }
+    expect(
+      apply([
+        {...prompt, 'visible': false},
+        started,
+      ]).rows,
+      isEmpty,
+    );
+    expect(
+      apply([
+        {...prompt, 'visible': true},
+      ]).rows,
+      hasLength(1),
+    );
+  });
+
   test('常驻后台解码 Isolate 连续处理 25 帧大快照并严格保序', () async {
     final futures = <Future<Frame>>[
       for (var seq = 1; seq <= 25; seq++)
@@ -252,7 +314,10 @@ void main() {
     transcript = res1.transcript;
     expect(transcript.activeRun?.id, 'run-2');
     expect(transcript.pendingApprovals.length, 1);
-    expect(transcript.rows[(source: 't0', item: 'run-2:reason-1')]!.text, '思考中');
+    expect(
+      transcript.rows[(source: 't0', item: 'run-2:reason-1')]!.text,
+      '思考中',
+    );
 
     // 2. 流式追加正文 + 思考内容（不应残留“思考中”前缀）+ 终端输出 + 审批完成
     final step2 = ThreadDelta.fromJson({

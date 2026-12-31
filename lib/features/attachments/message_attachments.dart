@@ -11,12 +11,14 @@ class MessageAttachments extends StatelessWidget {
     super.key,
     required this.connection,
     required this.attachments,
+    this.aboveText = false,
     this.messageContext,
     this.onOpenFile,
   });
 
   final Connection connection;
   final List<AttachmentRef> attachments;
+  final bool aboveText;
   final Object? messageContext;
   final ValueChanged<String>? onOpenFile;
 
@@ -29,8 +31,11 @@ class MessageAttachments extends StatelessWidget {
     final metadata = messageContext;
     final records = metadata is Map ? metadata['records'] : null;
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
+      padding: aboveText
+          ? const EdgeInsets.only(bottom: 6)
+          : const EdgeInsets.only(top: 6),
       child: Wrap(
+        alignment: aboveText ? WrapAlignment.end : WrapAlignment.start,
         spacing: 8,
         runSpacing: 6,
         children: [

@@ -88,6 +88,8 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
   }
 
   Future<void> _chooseDispatch() async {
+    final generation = widget.connection.generation;
+    final targetRunId = widget.detail?.activeRun?.id;
     final action = await showModalBottomSheet<String>(
       context: context,
       useSafeArea: true,
@@ -112,7 +114,17 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
       ),
     );
 
-    if (mounted && action != null) await _send(followUpMode: action);
+    if (!mounted || action == null) return;
+    final detail = widget.connection.workspace.detail.value;
+    if (generation != widget.connection.generation ||
+        detail?.threadId != widget.threadId ||
+        (action == 'steer' && detail?.activeRun?.id != targetRunId)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('会话或轮次已变化，请重新选择发送方式')));
+      return;
+    }
+    await _send(followUpMode: action);
   }
 
   Future<void> _stop(String runId) async {
@@ -395,10 +407,20 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
         large: large,
         tooltip: '启动队列',
         icon: Icons.play_arrow_rounded,
-        onTap: () => conn.startQueuedRun(
-          targetThreadId: widget.threadId,
-          runId: detail.queuedRuns.first.id,
-        ),
+        onTap: () async {
+          try {
+            await conn.startQueuedRun(
+              targetThreadId: widget.threadId,
+              runId: detail.queuedRuns.first.id,
+            );
+          } catch (error) {
+            if (mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text(error.toString())));
+            }
+          }
+        },
       );
     }
     final canSend =

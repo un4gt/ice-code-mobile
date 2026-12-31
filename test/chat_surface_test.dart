@@ -77,6 +77,195 @@ class SurfaceConnection extends Connection {
 }
 
 void main() {
+  testWidgets('用户图片在气泡上方并保留画廊，文件和引用仍在下方', (tester) async {
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    conn.workspace.applyDetail(
+      Transcript(
+        detailFixture(
+          'Demo',
+          't0',
+          count: 0,
+          extraItems: [
+            {
+              'id': 'question',
+              'type': 'user_message',
+              'text': '对比两张图',
+              'attachments': [
+                {'id': 'a', 'name': 'a.png', 'type': 'image'},
+                {'id': 'file', 'name': 'note.txt', 'type': 'file'},
+                {'id': 'b', 'name': 'b.jpg', 'mimeType': 'image/jpeg'},
+              ],
+              'context': {
+                'records': [
+                  {'label': '引用片段'},
+                ],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final question = tester.getRect(find.text('对比两张图'));
+    final images = find.byType(SignedImageTile);
+    expect(images, findsNWidgets(2));
+    for (final image in [images.first, images.last]) {
+      expect(tester.getBottomLeft(image).dy, lessThan(question.top));
+      expect(tester.widget<SignedImageTile>(image).gallery, ['a', 'b']);
+    }
+    expect(
+      tester.getTopLeft(find.text('note.txt')).dy,
+      greaterThan(question.bottom),
+    );
+    expect(
+      tester.getTopLeft(find.text('引用片段')).dy,
+      greaterThan(question.bottom),
+    );
+  });
+
+  testWidgets('插入消息不跟随运行中 Diff，结束后的 Diff 独立靠左并留在原轮次', (tester) async {
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    void update(String status) {
+      conn.workspace.applyDetail(
+        Transcript(
+          detailFixture(
+            'Demo',
+            't0',
+            count: 0,
+            runs: [
+              {
+                'id': 'old',
+                'threadId': 't0',
+                'status': status,
+                'iceDiffTurnCount': 2,
+              },
+              if (status == 'completed')
+                {
+                  'id': 'new',
+                  'threadId': 't0',
+                  'status': 'running',
+                  'iceDiffTurnCount': 3,
+                },
+            ],
+            extraItems: [
+              {
+                'id': 'progress',
+                'type': 'assistant_message',
+                'runId': 'old',
+                'text': '进度',
+              },
+              {
+                'id': 'steer',
+                'type': 'user_message',
+                'runId': 'old',
+                'text': '插入补充',
+                'inputIntent': 'promoted_queued_to_steer',
+              },
+              if (status == 'completed')
+                {
+                  'id': 'question',
+                  'type': 'user_message',
+                  'runId': 'new',
+                  'text': '下一轮',
+                },
+            ],
+          ),
+        ),
+      );
+    }
+
+    update('running');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本轮 Diff'), findsNothing);
+    update('completed');
+    await tester.pumpAndSettle();
+    final diff = find.text('查看本轮 Diff (#2)');
+    expect(diff, findsOneWidget);
+    expect(find.text('查看本轮 Diff (#3)'), findsNothing);
+    final icon = tester.getRect(
+      find.descendant(
+        of: find.byKey(const ValueKey('timeline')),
+        matching: find.byIcon(Icons.difference_outlined),
+      ),
+    );
+    final chat = tester.getRect(find.byKey(const ValueKey('timeline')));
+    expect(icon.left, lessThan(chat.left + 40));
+    expect(
+      tester.getCenter(diff).dy,
+      inExclusiveRange(
+        tester.getBottomLeft(find.text('插入补充')).dy,
+        tester.getTopLeft(find.text('下一轮')).dy,
+      ),
+    );
+  });
+
+  testWidgets('打开队列后切轮不允许改投新轮，切会话不显示另一条队列', (tester) async {
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    void update(String id, String active) {
+      conn.threadId = id;
+      final data = detailFixture(
+        'Demo',
+        id,
+        count: 0,
+        runs: [
+          {'id': active, 'threadId': id, 'status': 'running'},
+          {
+            'id': 'queued',
+            'threadId': id,
+            'status': 'queued',
+            'userMessageId': 'm',
+          },
+        ],
+      );
+      data['projection']['messages'] = [
+        {
+          'id': 'm',
+          'threadId': id,
+          'runId': 'queued',
+          'role': 'user',
+          'createdBy': 'agent',
+          'creationSource': 'cli',
+          'text': '排队消息 $id',
+        },
+      ];
+      conn.workspace.applyDetail(Transcript(data));
+    }
+
+    update('t0', 'first');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('排队中 (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('排队消息 t0'), findsOneWidget);
+    expect(find.text('插入当前轮'), findsOneWidget);
+    expect(find.text('编辑'), findsNothing);
+    update('t0', 'second');
+    await tester.pumpAndSettle();
+    expect(find.text('插入当前轮'), findsNothing);
+    update('t1', 'other');
+    await tester.pumpAndSettle();
+    expect(find.text('排队消息 t1'), findsNothing);
+    expect(find.text('排队消息 t0'), findsNothing);
+    expect(find.byType(BottomSheet), findsNothing);
+  });
+
   testWidgets('用户操作靠右、助手操作靠左，均在正文下方，复制和引用保留原文', (tester) async {
     const reply = '**完成**\n继续检查。';
     final conn = SurfaceConnection(message: reply);
