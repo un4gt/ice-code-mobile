@@ -63,6 +63,9 @@ class SurfaceConnection extends Connection {
   @override
   DateTime? pendingRunSince;
 
+  @override
+  String? get pendingRunMessageId => pendingRunSince == null ? null : 'local';
+
   void jumpTo(String messageId) {
     jumpToMessageId = messageId;
     notifyListeners();
@@ -248,17 +251,26 @@ void main() {
     final working = find.textContaining('Working ');
     expect(working, findsOneWidget);
     expect(find.text('此会话暂无消息'), findsNothing);
-    await tester.pump(const Duration(seconds: 2));
-    expect(working, findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Working 5s'), findsOneWidget);
 
     conn.pendingRunSince = null;
     for (final status in ['starting', 'running', 'compacting']) {
       update([
-        {'id': 'run', 'threadId': 't0', 'status': status},
+        {
+          'id': 'run',
+          'threadId': 't0',
+          'status': status,
+          'userMessageId': 'local',
+          if (status == 'running')
+            'startedAt': DateTime.now().toIso8601String(),
+        },
       ]);
       await tester.pump();
-      expect(working, findsOneWidget);
+      expect(find.text('Working 5s'), findsOneWidget);
     }
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Working 6s'), findsOneWidget);
     update([
       {'id': 'run', 'threadId': 't0', 'status': 'completed'},
       {'id': 'next', 'threadId': 't0', 'status': 'queued', 'queueHeld': true},
@@ -266,6 +278,66 @@ void main() {
     await tester.pumpAndSettle();
     expect(working, findsNothing);
     expect(find.text('队列已暂停 (1)'), findsOneWidget);
+  });
+
+  testWidgets('Working 容忍轮次时间和消息关联晚到，换轮或其他来源的消息独立计时', (tester) async {
+    final conn = SurfaceConnection()..pendingRunSince = DateTime.now();
+    addTearDown(conn.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChatPage(connection: conn, threadId: 't0'),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Working 5s'), findsOneWidget);
+
+    Future<void> update(String id, {String? messageId}) async {
+      conn.workspace.applyDetail(
+        Transcript(
+          detailFixture(
+            'Demo',
+            't0',
+            count: 0,
+            runs: [
+              {
+                'id': id,
+                'threadId': 't0',
+                'status': messageId == null ? 'starting' : 'running',
+                'userMessageId': ?messageId,
+                if (messageId != null)
+                  'startedAt': DateTime.now().toIso8601String(),
+              },
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    conn.pendingRunSince = null;
+    await update('a');
+    expect(find.text('Working 5s'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await update('a', messageId: 'local');
+    expect(find.text('Working 7s'), findsOneWidget);
+    await update('b');
+    expect(find.text('Working 0s'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await update('b', messageId: 'other');
+    expect(find.text('Working 1s'), findsOneWidget);
+
+    conn.pendingRunSince = DateTime.now();
+    conn.workspace.applyDetail(
+      Transcript(detailFixture('Demo', 't0', count: 0)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('Working 3s'), findsOneWidget);
+    conn.pendingRunSince = null;
+    await update('c');
+    expect(find.text('Working 3s'), findsOneWidget);
+    await update('c', messageId: 'remote');
+    expect(find.text('Working 0s'), findsOneWidget);
   });
 
   testWidgets('分栏中上下文整理完成仍在工作，轮次结束增量才显示本轮和顶部 Diff', (tester) async {

@@ -153,6 +153,7 @@ class Connection extends ChangeNotifier {
   LocalStore get localStore => _store;
   int get generation => _generation;
   DateTime? get pendingRunSince => _pendingRunStart?.since;
+  String? get pendingRunMessageId => _pendingRunStart?.messageId;
   bool isStoppingRun(ProjectedRun run) =>
       run.stopRequested || stoppingRunIds.contains(run.id);
 

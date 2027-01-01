@@ -877,9 +877,10 @@ class _ChatPageState extends State<ChatPage> {
                     Expanded(child: _timelineBody(working: working)),
                     if (working)
                       _TurnProgress(
-                        key: ValueKey(run?.id),
-                        startedAt:
-                            run?.startedAt ?? run?.requestedAt ?? pendingSince,
+                        key: ValueKey(widget.threadId),
+                        run: run,
+                        pendingSince: pendingSince,
+                        pendingMessageId: connection.pendingRunMessageId,
                         stopping: stopping,
                         waitingForApproval: detail.pendingApprovals.isNotEmpty,
                         waitingForInput: detail.pendingQuestions.any(
@@ -973,13 +974,17 @@ class _ChatPageState extends State<ChatPage> {
 class _TurnProgress extends StatefulWidget {
   const _TurnProgress({
     super.key,
-    required this.startedAt,
+    required this.run,
+    required this.pendingSince,
+    required this.pendingMessageId,
     required this.stopping,
     required this.waitingForApproval,
     required this.waitingForInput,
   });
 
-  final DateTime? startedAt;
+  final ProjectedRun? run;
+  final DateTime? pendingSince;
+  final String? pendingMessageId;
   final bool stopping;
   final bool waitingForApproval;
   final bool waitingForInput;
@@ -989,13 +994,57 @@ class _TurnProgress extends StatefulWidget {
 }
 
 class _TurnProgressState extends State<_TurnProgress> {
-  final _firstSeen = DateTime.now();
-  late final Timer _tick;
+  late Timer _tick;
+  int? _initialSeconds;
+  String? _unconfirmedMessageId;
 
   @override
   void initState() {
     super.initState();
+    _startClock();
+  }
+
+  @override
+  void didUpdateWidget(_TurnProgress oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final run = widget.run;
+    final previous = oldWidget.run;
+    final changedRun = previous != null && previous.id != run?.id;
+    final newSend =
+        run == null &&
+        (widget.pendingMessageId != oldWidget.pendingMessageId ||
+            widget.pendingSince != oldWidget.pendingSince);
+    // A run can arrive before its message ID. Keep the local clock until
+    // the association is known, even if that takes more than one update.
+    final linked = run != null && run.userMessageId.isNotEmpty;
+    final otherMessage =
+        linked &&
+        _unconfirmedMessageId != null &&
+        run.userMessageId != _unconfirmedMessageId;
+    if (changedRun || newSend || otherMessage) {
+      _tick.cancel();
+      _startClock();
+    } else if (_initialSeconds == null) {
+      _seedElapsed();
+    }
+    if (linked) _unconfirmedMessageId = null;
+  }
+
+  void _startClock() {
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _unconfirmedMessageId = widget.pendingMessageId;
+    _initialSeconds = null;
+    _seedElapsed();
+  }
+
+  // Seed once from the send or an existing run. Timer ticks then carry the
+  // elapsed time across starting/running updates, even if startedAt arrives late.
+  void _seedElapsed() {
+    final start =
+        widget.pendingSince ?? widget.run?.startedAt ?? widget.run?.requestedAt;
+    if (start == null) return;
+    final offset = DateTime.now().difference(start).inSeconds - _tick.tick;
+    _initialSeconds = offset < 0 ? 0 : offset;
   }
 
   @override
@@ -1009,9 +1058,7 @@ class _TurnProgressState extends State<_TurnProgress> {
       if (widget.waitingForApproval) return strings.pendingApproval;
       if (widget.waitingForInput) return strings.awaitingInput;
     }
-    final start = widget.startedAt ?? _firstSeen;
-    final elapsed = DateTime.now().difference(start);
-    final seconds = elapsed.isNegative ? 0 : elapsed.inSeconds;
+    final seconds = (_initialSeconds ?? 0) + _tick.tick;
     final duration = seconds < 60
         ? '${seconds}s'
         : '${seconds ~/ 60}m ${seconds % 60}s';
