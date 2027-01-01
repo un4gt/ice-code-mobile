@@ -13,10 +13,30 @@ import 'connection/vault.dart';
 import 'features/home/home_page.dart';
 import 'features/pairing/pairing_page.dart';
 import 'features/update/update_dialog.dart';
+import 'protocol/gateway.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(IceApp(connection: Connection(SecureVault())));
+  final connection = Connection(
+    SecureVault(),
+    createGateway: () => HttpGateway(readDeviceName: _deviceName),
+  );
+  runApp(IceApp(connection: connection));
+}
+
+Future<String?> _deviceName() async {
+  const channel = MethodChannel('dev.icecode.mobile/device');
+  try {
+    return await channel
+        .invokeMethod<String>('deviceName')
+        .timeout(const Duration(seconds: 1));
+  } on MissingPluginException {
+    return null;
+  } on PlatformException {
+    return null;
+  } on TimeoutException {
+    return null;
+  }
 }
 
 class IceApp extends StatefulWidget {

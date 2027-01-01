@@ -12,5 +12,16 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let device = FlutterMethodChannel(
+      name: "dev.icecode.mobile/device",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    device.setMethodCallHandler { call, result in
+      guard call.method == "deviceName" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(UIDevice.current.name)
+    }
   }
 }

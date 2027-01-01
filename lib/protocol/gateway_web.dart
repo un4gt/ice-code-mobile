@@ -9,6 +9,8 @@ import 'ws_types_io.dart' if (dart.library.js_interop) 'ws_types_web.dart';
 /// HttpOnly Cookie headers cross-origin; interactive preview uses seeded or
 /// injected mock gateways).
 class HttpGateway implements Gateway {
+  HttpGateway({Future<String?> Function()? readDeviceName});
+
   @override
   void close() {}
 

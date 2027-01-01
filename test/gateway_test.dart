@@ -136,6 +136,37 @@ void main() {
       expect(hits, 0);
     });
   }
+  test('设备名只在配对时提交，空名称省略，User-Agent 保持应用名', () async {
+    var reads = 0;
+    final named = HttpGateway(
+      readDeviceName: () async => ++reads == 1 ? '  工作手机 📱  ' : '  ',
+    );
+    addTearDown(named.close);
+    final requests = <Map<String, dynamic>>[];
+    server.listen((request) async {
+      expect(request.headers.value('user-agent'), 'ICE Code Mobile');
+      if (request.uri.path == '/api/auth/session') {
+        expect(request.method, 'GET');
+        expect(reads, requests.length);
+        request.response.write(
+          '{"auth":{"sessionCookieName":"ice_session_3774"}}',
+        );
+      } else {
+        expect(request.uri.path, '/api/auth/browser-session');
+        requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
+        request.response.statusCode = 401;
+      }
+      await request.response.close();
+    });
+    final link = PairingLink.parse('$origin/pair#token=$token');
+    await expectLater(named.pair(link), throwsA(isA<IceError>()));
+    await expectLater(named.pair(link), throwsA(isA<IceError>()));
+    expect(requests, [
+      {'credential': token, 'deviceName': '工作手机 📱'},
+      {'credential': token},
+    ]);
+  });
+
   test('入口 Cookie 名不同于公网端口，权限优先，地址无令牌，可恢复和注销', () async {
     final grant = {
       'authenticated': true,

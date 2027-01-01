@@ -105,10 +105,12 @@ class _PairingPageState extends State<PairingPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(plain ? '确认局域网连接' : '确认配对'),
+        scrollable: true,
         content: Text(
           '${link.origin.origin}\n\n'
           '${plain ? '此连接使用明文 HTTP，同一网络中的其他设备可能读取凭据和会话。请仅在受信任的局域网或 Tailscale 内网中继续。' : '将通过 HTTPS 加密连接。请确认这是电脑端显示的分享地址。'}\n\n'
-          '注意：若该分享链接包含会话操作权限（orchestration:operate），你在手机上发出的消息与批准动作可能让主机 Agent 执行命令或修改文件。',
+          '配对时会向这台服务器发送设备名称或型号，方便你在授权列表里辨认设备。\n\n'
+          '若分享链接包含会话操作权限（orchestration:operate），发送消息或批准操作可能让主机 Agent 执行命令或修改文件。',
         ),
         actions: [
           TextButton(

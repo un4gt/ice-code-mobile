@@ -26,6 +26,9 @@ class RedirectFreeUpgradeClient implements HttpClient {
 }
 
 class HttpGateway implements Gateway {
+  HttpGateway({this.readDeviceName});
+
+  final Future<String?> Function()? readDeviceName;
   final _client = HttpClient()
     ..userAgent = appDisplayName
     ..connectionTimeout = const Duration(seconds: 10);
@@ -120,13 +123,18 @@ class HttpGateway implements Gateway {
     final origin = link.origin;
     final policy = await _request(origin, '/api/auth/session');
     final name = requiredId(policy['auth']['sessionCookieName']);
+    final deviceName = (await readDeviceName?.call())?.trim();
     Cookie? issued;
     Json body;
     try {
       body = await _request(
         origin,
         '/api/auth/browser-session',
-        body: {'credential': link.credential},
+        body: {
+          'credential': link.credential,
+          if (deviceName != null && deviceName.isNotEmpty)
+            'deviceName': String.fromCharCodes(deviceName.runes.take(80)),
+        },
         receiveCookies: (cookies) {
           final matches = cookies
               .where((cookie) => cookie.name == name)
@@ -154,11 +162,10 @@ class HttpGateway implements Gateway {
       }
     }
     return Grant.verify(
-      Credential.issue(
-        origin,
-        (name: issued!.name, value: issued!.value),
-        body,
-      ),
+      Credential.issue(origin, (
+        name: issued!.name,
+        value: issued!.value,
+      ), body),
       body,
     );
   }
