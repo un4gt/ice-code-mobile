@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-release-${{ github.ref }}
+  # Tag builds must see the preceding published APK before choosing a code.
+  group: android-release-${{ github.ref_type == 'tag' && 'tags' || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -42,10 +43,14 @@ jobs:
             minor=${BASH_REMATCH[2]}
             patch=${BASH_REMATCH[3]}
             version_name="${tag#v}"
-            # Reserve the preceding code for prereleases so stable installs over RC.
+            # Tag-derived baseline. Numbered Nightlies may need a higher code.
             build=$(( (major * 1000000 + minor * 1000 + patch + 1) * 2 ))
             if [[ "$tag" == *-* ]]; then
               build=$((build - 1))
+            fi
+            if [[ "$tag" == *-nightly* && ! "$tag" =~ ^v$number\.$number\.$number-nightly(\.[1-9][0-9]{0,8})?$ ]]; then
+              echo "::error::Expected vX.Y.Z-nightly or vX.Y.Z-nightly.N"
+              exit 1
             fi
           else
             version=$(awk '/^version:/ {print $2}' pubspec.yaml)
@@ -93,6 +98,54 @@ jobs:
           flutter build apk --release --split-per-abi \
             --build-name="$APK_VERSION" --build-number="$APK_BUILD" \
             --dart-define="ICE_APP_BUILD=$APK_VERSION+$APK_BUILD"
+
+      - name: Check the previous Android release and reserve an upgrade code
+        if: github.ref_type == 'tag' && (!contains(github.ref_name, '-') || contains(github.ref_name, '-nightly'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+            --limit 100 --json tagName --jq '.[].tagName')
+          # Give stable tags a suffix so sort -V places them after their Nightlies.
+          release_order() {
+            if [[ "$1" == *-* ]]; then
+              printf '%s\n' "$1"
+            else
+              printf '%s-stable\n' "$1"
+            fi
+          }
+          previous_order=$(
+            while IFS= read -r tag; do
+              if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-nightly(\.[1-9][0-9]{0,8})?)?$ ]]; then
+                release_order "$tag"
+              fi
+            done <<< "$tags" | sort -V | tail -n 1
+          )
+          if [[ -z "$previous_order" ]]; then
+            echo "First Android release"
+            exit 0
+          fi
+          previous=${previous_order%-stable}
+          if [[ "$previous" == "$GITHUB_REF_NAME" ]] ||
+             ! printf '%s\n' "$previous_order" "$(release_order "$GITHUB_REF_NAME")" | sort -V -C; then
+            echo "::error::The version must increase from $previous"
+            exit 1
+          fi
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          old="$RUNNER_TEMP/previous.apk"
+          gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
+            --pattern "ICE-Code-Mobile-$previous-arm64-v8a.apk" --output "$old"
+          old_code=$("$tools/aapt" dump badging "$old" | awk -F"'" '/^package:/ {print $4}')
+          [[ "$old_code" =~ ^[0-9]+$ ]]
+          # Split APKs use a +2000 offset on arm64. Keep all three ABIs in step.
+          if (( APK_BUILD + 2000 <= old_code )); then
+            build=$((old_code - 2000 + 1))
+            (( build + 4000 <= 2100000000 ))
+            echo "APK_BUILD=$build" >> "$GITHUB_ENV"
+          fi
+          echo "PREVIOUS_APK=$old" >> "$GITHUB_ENV"
 
       - name: Sign release APKs on tags
         if: github.ref_type == 'tag'
@@ -154,28 +207,12 @@ jobs:
           done
           (cd dist && sha256sum "$APK_PREFIX"-*.apk > SHA256SUMS.txt)
 
-      - name: Verify upgrades from the previous stable release
-        if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify upgrades from the previous Android release
+        if: env.PREVIOUS_APK != ''
         run: |
           set -euo pipefail
-          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases \
-            --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')
-          if [[ -z "$previous" ]]; then
-            echo "First stable release"
-            exit 0
-          fi
-          if [[ ! "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-             [[ "$previous" == "$GITHUB_REF_NAME" ]] ||
-             ! printf '%s\n' "$previous" "$GITHUB_REF_NAME" | sort -V -C; then
-            echo "::error::The stable version must increase"
-            exit 1
-          fi
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          old="$RUNNER_TEMP/previous.apk"
-          gh release download "$previous" --repo "$GITHUB_REPOSITORY" \
-            --pattern "ICE-Code-Mobile-$previous-arm64-v8a.apk" --output "$old"
+          old="$PREVIOUS_APK"
           new="dist/$APK_PREFIX-arm64-v8a.apk"
           signer() {
             "$tools/apksigner" verify --print-certs "$1" | awk '/certificate SHA-256 digest:/ {print $NF}'

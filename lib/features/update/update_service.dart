@@ -17,7 +17,12 @@ final _latest = Uri.https(
   'api.github.com',
   '/repos/$_repository/releases/latest',
 );
-final _stableTag = RegExp(r'^v\d+\.\d+\.\d+$');
+final _releases = Uri.https('api.github.com', '/repos/$_repository/releases', {
+  'per_page': '20',
+});
+final _releaseTag = RegExp(
+  r'^v(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(-nightly(?:\.[1-9]\d{0,8})?)?$',
+);
 final _sha256 = RegExp(r'^[0-9a-f]{64}$');
 
 enum UpdateFailure {
@@ -59,18 +64,61 @@ class AndroidRelease {
     '/$_repository/releases/download/v$version/$name',
   );
 
-  static AndroidRelease parse(Map<String, dynamic> data, String? abi) {
+  static Version? _version(
+    Map<String, dynamic> data, {
+    required bool includeNightly,
+  }) {
     final tag = data['tag_name'];
-    final assets = data['assets'];
-    if (data['draft'] == true ||
-        data['prerelease'] == true ||
-        tag is! String ||
-        !_stableTag.hasMatch(tag) ||
-        assets is! List) {
-      throw UpdateFailure.invalidRelease;
+    if (data['draft'] == true || tag is! String || !_releaseTag.hasMatch(tag)) {
+      return null;
     }
     final version = Version.parse(tag.substring(1));
-    final name = 'ICE-Code-Mobile-$tag-$abi.apk';
+    if (version.isPreRelease != (data['prerelease'] == true)) return null;
+    if (version.isPreRelease && !includeNightly) return null;
+    return version;
+  }
+
+  // GitHub's /latest excludes prereleases. Its release list is ordered by
+  // publication, so compare versions and prefer an APK for the installed ABI.
+  static AndroidRelease? select(List<dynamic> entries, String? abi) {
+    AndroidRelease? best;
+    AndroidRelease? missingApk;
+    for (final entry in entries) {
+      if (entry is! Map<String, dynamic>) throw UpdateFailure.invalidRelease;
+      final version = _version(entry, includeNightly: true);
+      if (version == null || (best != null && version <= best.version)) {
+        continue;
+      }
+      final candidate = _fromVersion(entry, abi, version);
+      if (candidate.hasApk) {
+        best = candidate;
+      } else if (missingApk == null || version > missingApk.version) {
+        missingApk = candidate;
+      }
+    }
+    return best ?? missingApk;
+  }
+
+  static AndroidRelease parse(
+    Map<String, dynamic> data,
+    String? abi, {
+    bool includeNightly = false,
+  }) {
+    final version = _version(data, includeNightly: includeNightly);
+    if (version == null) throw UpdateFailure.invalidRelease;
+    return _fromVersion(data, abi, version);
+  }
+
+  static AndroidRelease _fromVersion(
+    Map<String, dynamic> data,
+    String? abi,
+    Version version,
+  ) {
+    final assets = data['assets'];
+    if (assets is! List) {
+      throw UpdateFailure.invalidRelease;
+    }
+    final name = 'ICE-Code-Mobile-v$version-$abi.apk';
     final notes = (data['body'] as String? ?? '').trim();
     final asset = assets
         .whereType<Map>()
@@ -112,8 +160,13 @@ class UpdateService extends ChangeNotifier {
   static final shared = UpdateService();
   static bool get supported => !kIsWeb && Platform.isAndroid;
   static const _channel = MethodChannel('dev.icecode.mobile/updates');
-  static const _cacheKey = 'ice.update.latest';
-  static const _lastCheckKey = 'ice.update.checkedAt';
+  static const _nightlyKey = 'ice.update.includeNightly';
+  bool _includeNightly = false;
+  bool get includeNightly => _includeNightly;
+  String get _cacheKey =>
+      _includeNightly ? 'ice.update.nightly.latest' : 'ice.update.latest';
+  String get _lastCheckKey =>
+      _includeNightly ? 'ice.update.nightly.checkedAt' : 'ice.update.checkedAt';
   final http.Client Function() _createClient;
   late SharedPreferences _prefs;
   late Directory _directory;
@@ -141,6 +194,18 @@ class UpdateService extends ChangeNotifier {
     _directory = Directory(info!['directory']!);
     abi = info['abi'];
     installed = Version.parse(info['version']!.split('+').first);
+    _includeNightly =
+        _prefs.getBool(_nightlyKey) ??
+        (installed!.preRelease.firstOrNull == 'nightly');
+    _restoreChannel();
+  }
+
+  void _restoreChannel() {
+    // ETags and automatic check intervals belong to a specific GitHub feed.
+    latest = null;
+    _etag = null;
+    lastChecked = null;
+    downloaded = false;
     final timestamp = _prefs.getInt(_lastCheckKey);
     if (timestamp != null) {
       lastChecked = DateTime.fromMillisecondsSinceEpoch(timestamp);
@@ -150,7 +215,7 @@ class UpdateService extends ChangeNotifier {
     try {
       final data = jsonDecode(cache) as Map<String, dynamic>;
       if (data['abi'] != abi) return;
-      latest = AndroidRelease.parse(data, abi);
+      latest = AndroidRelease.parse(data, abi, includeNightly: _includeNightly);
       _etag = data['etag'] as String?;
     } catch (_) {
       // A stale cache must not prevent a fresh check.
@@ -166,6 +231,7 @@ class UpdateService extends ChangeNotifier {
         'abi': abi,
         'etag': _etag,
         'tag_name': 'v${release.version}',
+        'prerelease': release.version.isPreRelease,
         'body': release.notes,
         'assets': [
           if (release.hasApk)
@@ -179,7 +245,11 @@ class UpdateService extends ChangeNotifier {
     );
   }
 
-  Future<bool> check({bool automatic = false, bool enabled = true}) async {
+  Future<bool> check({
+    bool automatic = false,
+    bool enabled = true,
+    bool? includeNightly,
+  }) async {
     if (busy) return false;
     phase = UpdatePhase.checking;
     failure = null;
@@ -187,6 +257,11 @@ class UpdateService extends ChangeNotifier {
     http.Client? client;
     try {
       await _initialize();
+      if (includeNightly != null && _includeNightly != includeNightly) {
+        await _prefs.setBool(_nightlyKey, includeNightly);
+        _includeNightly = includeNightly;
+        _restoreChannel();
+      }
       notifyListeners();
       final elapsed = lastChecked == null
           ? null
@@ -199,15 +274,26 @@ class UpdateService extends ChangeNotifier {
         return false;
       }
       client = _createClient();
-      final response = await _request(client, _latest, etag: _etag);
+      final response = await _request(
+        client,
+        _includeNightly ? _releases : _latest,
+        etag: _etag,
+      );
       switch (response.statusCode) {
         case HttpStatus.ok:
           final body = await _readText(response, 512 * 1024);
-          final data = jsonDecode(body) as Map<String, dynamic>;
-          final release = AndroidRelease.parse(data, abi);
+          final data = jsonDecode(body);
+          final release = _includeNightly
+              ? AndroidRelease.select(data as List<dynamic>, abi)
+              : AndroidRelease.parse(data as Map<String, dynamic>, abi);
           latest = release;
-          _etag = response.headers['etag'];
-          await _cacheRelease(release);
+          if (release == null) {
+            _etag = null;
+            await _prefs.remove(_cacheKey);
+          } else {
+            _etag = response.headers['etag'];
+            await _cacheRelease(release);
+          }
         case HttpStatus.notModified:
           if (latest == null) throw UpdateFailure.invalidRelease;
         case HttpStatus.notFound:
@@ -262,7 +348,7 @@ class UpdateService extends ChangeNotifier {
   }) {
     final request = http.Request('GET', uri);
     request.headers['User-Agent'] = 'ICE-Code-Mobile-Android';
-    if (uri == _latest) {
+    if (uri == _latest || uri == _releases) {
       request.headers['Accept'] = 'application/vnd.github+json';
       if (etag != null) request.headers['If-None-Match'] = etag;
     }

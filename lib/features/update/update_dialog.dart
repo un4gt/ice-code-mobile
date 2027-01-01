@@ -111,6 +111,8 @@ class _UpdateDialog extends StatelessWidget {
       UpdateFailure.invalidApk => en ? 'Incompatible APK.' : '安装包与当前应用不匹配',
       UpdateFailure.system =>
         en ? 'Android could not complete this action.' : '系统无法完成此操作',
+      null when release == null && updates.includeNightly =>
+        en ? 'No releases yet' : '暂无可用版本',
       null when release == null => en ? 'No stable release yet' : '暂未发布正式版',
       null when !updates.available => en ? 'Up to date' : '已是最新版本',
       null when !release!.hasApk =>
@@ -194,6 +196,14 @@ class _UpdateDialog extends StatelessWidget {
               title: Text(en ? 'Check on launch' : '启动时检查更新'),
               value: preferences.checkUpdatesOnLaunch,
               onChanged: preferences.setCheckUpdatesOnLaunch,
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(en ? 'Include Nightly builds' : '接收 Nightly 更新'),
+              value: updates.includeNightly,
+              onChanged: updates.busy
+                  ? null
+                  : (value) => updates.check(includeNightly: value),
             ),
             if (checked != null && !available && !updates.busy)
               Text(

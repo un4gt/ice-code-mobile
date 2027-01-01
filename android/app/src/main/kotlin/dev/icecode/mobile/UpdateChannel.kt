@@ -79,7 +79,8 @@ class UpdateChannel(private val context: Context) : MethodChannel.MethodCallHand
 
     @Suppress("DEPRECATION")
     private fun install(version: String, result: MethodChannel.Result) {
-        require(Regex("""\d+\.\d+\.\d+""").matches(version))
+        val number = """(?:0|[1-9]\d{0,2})"""
+        require(Regex("""$number\.$number\.$number(?:-nightly(?:\.[1-9]\d{0,8})?)?""").matches(version))
         val abi = requireNotNull(installedAbi())
         val apk = File(directory, "ICE-Code-Mobile-v$version-$abi.apk")
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

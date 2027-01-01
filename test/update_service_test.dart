@@ -19,16 +19,16 @@ const _fileName = 'ICE-Code-Mobile-v0.10.0-arm64-v8a.apk';
 const _bytes = [0, 1, 2, 3, 4, 5];
 final _hash = sha256.convert(_bytes).toString();
 
-Map<String, dynamic> _release({bool digest = true}) => {
-  'tag_name': 'v0.10.0',
+Map<String, dynamic> _release({bool digest = true, String tag = 'v0.10.0'}) => {
+  'tag_name': tag,
   'body': '## Release notes\n\nImproved layout',
-  'prerelease': false,
+  'prerelease': tag.contains('-'),
   'draft': false,
   'assets': [
     {'name': 'ICE-Code-Mobile-v0.10.0-preview-arm64-v8a.apk'},
     for (final abi in _architectures)
       {
-        'name': 'ICE-Code-Mobile-v0.10.0-$abi.apk',
+        'name': 'ICE-Code-Mobile-$tag-$abi.apk',
         'size': _bytes.length,
         if (digest) 'digest': 'sha256:$_hash',
         'browser_download_url': 'https://untrusted.invalid/wrong.apk',
@@ -78,7 +78,7 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
-  test('只接受正式版本及与当前 ABI 精确对应的 APK', () {
+  test('默认只接受正式版本及与当前 ABI 精确对应的 APK', () {
     for (final abi in _architectures) {
       final release = AndroidRelease.parse(_release(), abi);
       expect(release.fileName, 'ICE-Code-Mobile-v0.10.0-$abi.apk');
@@ -93,6 +93,7 @@ void main() {
     for (final change in [
       {'draft': true},
       {'prerelease': true},
+      {'tag_name': 'v0.10.0-nightly', 'prerelease': true},
       {'tag_name': 'v0.10.0-rc.1'},
       {'tag_name': '../0.10.0'},
     ]) {
@@ -101,6 +102,122 @@ void main() {
         throwsA(UpdateFailure.invalidRelease),
       );
     }
+  });
+
+  test('Nightly 列表按语义版本选取，跳过草稿、其他预发布和不匹配的安装包', () {
+    final entries = [
+      _release(tag: 'v0.10.0-nightly.2'),
+      _release(tag: 'v0.10.0-nightly.10'),
+      _release(tag: 'v0.10.0-nightly'),
+      _release(tag: 'v0.11.0-nightly')..['draft'] = true,
+      _release(tag: 'v0.12.0-rc.1'),
+      _release(tag: 'v0.13.0-beta'),
+      _release(tag: 'v0.14.0-nightly.01'),
+      _release(tag: 'v0.15.0-nightly')..['prerelease'] = false,
+      _release(tag: 'v0.16.0-nightly/../other'),
+      _release(tag: 'v0.17.0-nightly')..['assets'] = [],
+    ];
+    for (final abi in _architectures) {
+      final selected = AndroidRelease.select(entries, abi)!;
+      expect(selected.fileName, 'ICE-Code-Mobile-v0.10.0-nightly.10-$abi.apk');
+      final stable = AndroidRelease.select([...entries, _release()], abi)!;
+      expect(stable.version.toString(), '0.10.0');
+    }
+    expect(AndroidRelease.select([], 'arm64-v8a'), isNull);
+    expect(
+      AndroidRelease.select([_release(tag: 'v1.0.0-rc.1')], 'arm64-v8a'),
+      isNull,
+    );
+  });
+
+  test('Nightly 自动发现新版，缓存恢复后仍按完整标签下载、校验和安装', () async {
+    installed = '0.1.0-nightly';
+    const tag = 'v0.1.0-nightly.1';
+    const name = 'ICE-Code-Mobile-$tag-arm64-v8a.apk';
+    var checks = 0;
+    final downloads = <Uri>[];
+    UpdateService create() => UpdateService(
+      createClient: () => MockClient((request) async {
+        if (request.url.host == 'api.github.com') {
+          expect(request.url.path, '/repos/un4gt/ice-code-mobile/releases');
+          expect(request.headers['Authorization'], isNull);
+          if (++checks > 1) {
+            expect(request.headers['If-None-Match'], '"nightly"');
+            return http.Response('', 304);
+          }
+          return http.Response(
+            jsonEncode([_release(tag: tag, digest: false)]),
+            200,
+            headers: {'etag': '"nightly"'},
+          );
+        }
+        downloads.add(request.url);
+        if (request.url.path.endsWith('SHA256SUMS.txt')) {
+          return http.Response('$_hash  $name\n', 200);
+        }
+        return http.Response.bytes(_bytes, 200);
+      }),
+    );
+    final initial = create();
+    expect(await initial.check(automatic: true), isTrue);
+    expect(initial.includeNightly, isTrue);
+    final service = create();
+    expect(await service.check(automatic: true), isFalse);
+    expect(checks, 1);
+    expect(service.available, isTrue);
+    expect(await service.check(), isTrue);
+    await service.prepareApk();
+    expect(service.downloaded, isTrue);
+    expect(downloads.map((uri) => uri.toString()), [
+      'https://github.com/un4gt/ice-code-mobile/releases/download/$tag/SHA256SUMS.txt',
+      'https://github.com/un4gt/ice-code-mobile/releases/download/$tag/$name',
+    ]);
+    await service.prepareApk(install: true);
+    expect(methods.last.method, 'install');
+    expect(methods.last.arguments, {'version': '0.1.0-nightly.1'});
+    installed = '0.1.0-nightly.1';
+    expect(await create().check(), isFalse);
+    installed = '0.1.0-nightly.2';
+    expect(await create().check(), isFalse);
+  });
+
+  test('切换更新通道立即重查，独立保存 ETag、启动间隔和用户选择', () async {
+    final feeds = <String>[];
+    UpdateService create() => UpdateService(
+      createClient: () => MockClient((request) async {
+        final feed = request.url.pathSegments.last;
+        final isNightly = feed == 'releases';
+        final etag = isNightly ? '"nightly"' : '"stable"';
+        if (feeds.contains(feed)) {
+          expect(request.headers['If-None-Match'], etag);
+          feeds.add(feed);
+          return http.Response('', 304);
+        }
+        feeds.add(feed);
+        expect(request.headers['If-None-Match'], isNull);
+        if (!isNightly) return _latest();
+        return http.Response(
+          jsonEncode([_release(tag: 'v0.11.0-nightly')]),
+          200,
+          headers: {'etag': etag},
+        );
+      }),
+    );
+    final service = create();
+    expect(await service.check(), isTrue);
+    expect(service.includeNightly, isFalse);
+    expect(await service.check(includeNightly: true), isTrue);
+    expect(service.latest!.version.toString(), '0.11.0-nightly');
+    final restored = create();
+    expect(await restored.check(automatic: true), isFalse);
+    expect(restored.includeNightly, isTrue);
+    expect(await restored.check(includeNightly: false), isTrue);
+    expect(restored.latest!.version.toString(), '0.10.0');
+    installed = '0.10.0-nightly';
+    final optedOut = create();
+    expect(await optedOut.check(), isTrue);
+    expect(optedOut.includeNightly, isFalse);
+    expect(feeds, ['latest', 'releases', 'latest', 'latest']);
   });
 
   test('启动开关、十二小时间隔、跨启动 ETag 与预发布升级', () async {
@@ -316,6 +433,7 @@ void main() {
     await tester.tap(find.text('test'));
     await tester.pumpAndSettle();
     expect(find.text('下载更新'), findsOneWidget);
+    expect(find.text('接收 Nightly 更新'), findsOneWidget);
     expect(find.text('v0.9.8  →  v0.10.0'), findsOneWidget);
     expect(
       find.textContaining('Improved layout', findRichText: true),
