@@ -1361,9 +1361,10 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
         ? row.attachments.where((file) => !file.isImage).toList()
         : row.attachments;
     final isExpanded = widget.expanded.contains(row.key);
+    const previewLimit = 1200;
     const maxParagraph = 32768;
-    final long = row.text.length > 1200;
-    final displayBody = preview(row.text, isExpanded ? maxParagraph : 1200);
+    final long = row.text.length > previewLimit;
+    final collapsed = long && !isExpanded;
 
     final s = IceStrings.of(context);
     final attribution = user
@@ -1481,7 +1482,7 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
                     .toList(),
                 aboveText: true,
               ),
-            if (displayBody.isNotEmpty)
+            if (row.text.isNotEmpty)
               Semantics(
                 container: true,
                 label: plan || row.streaming || attribution != null
@@ -1505,18 +1506,21 @@ class _TimelineEntryWidgetState extends State<_TimelineEntryWidget> {
                             vertical: 10,
                           ),
                           child: SelectableText(
-                            displayBody,
+                            preview(
+                              row.text,
+                              collapsed ? previewLimit : maxParagraph,
+                            ),
                             style: IceMarkdownBody.bodyStyle,
                           ),
                         ),
                       )
                     : IceMarkdownBody(
                         cacheKey: '${row.key.source}:${row.key.item}',
-                        markdown: displayBody,
+                        markdown: preview(row.text, maxParagraph),
+                        previewLimit: collapsed ? previewLimit : null,
                         incomplete:
                             row.iceTruncated ||
-                            row.text.length >
-                                (isExpanded ? maxParagraph : 1200) ||
+                            row.text.length > maxParagraph ||
                             row.streaming,
                         sourceText: row.iceTruncated || row.streaming
                             ? null

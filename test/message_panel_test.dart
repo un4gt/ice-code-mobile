@@ -193,6 +193,58 @@ void main() {
     expect(find.byType(WorkActivityCard), findsNothing);
   });
 
+  testWidgets('折叠预览落在加粗列表的行内代码中时保留格式，展开再收起不污染原文', (tester) async {
+    tester.view.physicalSize = const Size(1024, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final title = 'perf(db): optimize ${'查询' * 40}';
+    final markdown = '1. ${'a' * 1160}\n2. **`1564dfe` — `$title`**\n3. 完整尾部';
+    await panel(tester, [
+      {'id': 'msg', 'type': 'assistant_message', 'text': markdown},
+    ]);
+
+    TextSpan secondItem() => tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .map((widget) => widget.textSpan)
+        .whereType<TextSpan>()
+        .singleWhere((span) => span.toPlainText().contains('1564dfe'));
+
+    final folded = secondItem();
+    expect(folded.toPlainText(), startsWith('1564dfe — perf(db):'));
+    expect(folded.toPlainText(), endsWith('…'));
+    final strong = folded.children!.single as TextSpan;
+    expect(strong.style?.fontWeight, FontWeight.w700);
+    expect(strong.children!.last.style?.fontFamily, 'monospace');
+    expect(find.text('完整尾部'), findsNothing);
+
+    await tester.tap(find.text('展开更多'));
+    await tester.pumpAndSettle();
+    expect(secondItem().toPlainText(), '1564dfe — $title');
+    expect(find.text('完整尾部'), findsOneWidget);
+    await tester.tap(find.text('收起'));
+    await tester.pumpAndSettle();
+    expect(secondItem().toPlainText(), folded.toPlainText());
+    expect(find.text('完整尾部'), findsNothing);
+  });
+
+  testWidgets('计划提案折叠在链接文字中时仍能打开完整地址', (tester) async {
+    const url = 'https://example.com/docs/chapter#details';
+    await panel(tester, [
+      {
+        'id': 'plan',
+        'type': 'proposed_plan',
+        'markdown': '${'a' * 1180}\n\n[说明${'文档' * 20}]($url)\n\n提案末尾',
+      },
+    ]);
+    expect(find.text('提案末尾'), findsNothing);
+    final link = find.textContaining('说明文档', findRichText: true);
+    await tester.ensureVisible(link);
+    await tester.tap(link);
+    await tester.pumpAndSettle();
+    expect(find.textContaining(url), findsOneWidget);
+  });
+
   testWidgets('长代码块从原文复制，保留 CRLF、反斜杠和末尾空格，服务端裁剪时禁止复制片段', (tester) async {
     String? clipboard;
     final messenger =

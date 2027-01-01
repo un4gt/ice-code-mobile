@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../connection/connection.dart';
+import '../protocol/snapshots.dart' show preview;
 import 'signed_image.dart';
 import 'code_text.dart';
 
@@ -91,6 +92,43 @@ class LineSplitterCompat {
       text.replaceAll('\r\n', '\n').split('\n');
 }
 
+// Parse before clipping so closing delimiters and link targets outside the
+// preview still apply. Only rebuild the path to the cut, never the cached AST.
+List<md.Node> _previewNodes(List<md.Node> nodes, int limit) {
+  var remaining = limit;
+
+  List<md.Node> take(List<md.Node> siblings) {
+    for (var i = 0; i < siblings.length; i++) {
+      if (remaining <= 0) return siblings.sublist(0, i);
+      final node = siblings[i];
+      if (node is md.Text) {
+        if (node.text.length > remaining) {
+          return [...siblings.take(i), md.Text(preview(node.text, remaining))];
+        }
+        remaining -= node.text.length;
+      } else if (node is md.Element) {
+        final children = node.children;
+        if (children != null) {
+          final visible = take(children);
+          if (!identical(visible, children)) {
+            return [
+              ...siblings.take(i),
+              md.Element(node.tag, visible, node.attributes),
+            ];
+          }
+        }
+        // Empty elements, images and short link labels also consume space.
+        remaining -= 1;
+        remaining -= node.attributes['src']?.length ?? 0;
+        remaining -= node.attributes['href']?.length ?? 0;
+      }
+    }
+    return siblings;
+  }
+
+  return take(nodes);
+}
+
 class IceMarkdownBody extends StatefulWidget {
   static const bodyStyle = TextStyle(fontSize: 16, height: 23 / 16);
 
@@ -98,6 +136,7 @@ class IceMarkdownBody extends StatefulWidget {
     super.key,
     required this.cacheKey,
     required this.markdown,
+    this.previewLimit,
     this.incomplete = false,
     this.sourceText,
     this.connection,
@@ -107,6 +146,7 @@ class IceMarkdownBody extends StatefulWidget {
 
   final String cacheKey;
   final String markdown;
+  final int? previewLimit;
   final bool incomplete;
   final String? sourceText;
   final Connection? connection;
@@ -142,7 +182,9 @@ class _IceMarkdownBodyState extends State<IceMarkdownBody> {
   @override
   Widget build(BuildContext context) {
     _clearLinks();
-    final nodes = _MarkdownAstCache.parse(widget.cacheKey, widget.markdown);
+    final document = _MarkdownAstCache.parse(widget.cacheKey, widget.markdown);
+    final limit = widget.previewLimit;
+    final nodes = limit == null ? document : _previewNodes(document, limit);
     if (nodes.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -230,9 +272,9 @@ class _IceMarkdownBodyState extends State<IceMarkdownBody> {
           language: language,
           code: codeText,
           copySource: () {
-            final incomplete = widget.incomplete;
             final sourceText = widget.sourceText;
-            if (incomplete && sourceText == null) return null;
+            if (widget.incomplete && sourceText == null) return null;
+            final incomplete = widget.incomplete || widget.previewLimit != null;
             if (line == null) return incomplete ? null : codeText;
             return _copySource(
               sourceText ?? widget.markdown,
