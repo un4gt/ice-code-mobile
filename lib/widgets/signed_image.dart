@@ -32,29 +32,53 @@ class SignedImageTile extends StatefulWidget {
 class _SignedImageTileState extends State<SignedImageTile> {
   Future<Uint8List>? _future;
   late int _generation;
-  int _attempt = 0;
+  late int _imageRevision;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    widget.connection.addListener(_onConnectionChanged);
+    _resetImage();
   }
 
   @override
   void didUpdateWidget(covariant SignedImageTile oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.connection != widget.connection) {
+      oldWidget.connection.removeListener(_onConnectionChanged);
+      widget.connection.addListener(_onConnectionChanged);
+    }
     if (oldWidget.connection != widget.connection ||
-        _generation != widget.connection.generation ||
         oldWidget.attachmentId != widget.attachmentId ||
         oldWidget.workspacePath != widget.workspacePath ||
         oldWidget.threadId != widget.threadId) {
-      _load();
+      _resetImage();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.connection.removeListener(_onConnectionChanged);
+    super.dispose();
+  }
+
+  void _resetImage() {
+    _generation = widget.connection.generation;
+    _imageRevision = widget.connection.imageRevision;
+    _future = null;
+  }
+
+  void _onConnectionChanged() {
+    final conn = widget.connection;
+    if (_generation != conn.generation ||
+        _imageRevision != conn.imageRevision ||
+        (_future == null && conn.ready)) {
+      setState(_resetImage);
     }
   }
 
   void _load() {
     final conn = widget.connection;
-    _generation = conn.generation;
     final cred = conn.current;
     final envId = conn.environments?.active;
     final gateway = conn.activeGateway;
@@ -89,12 +113,12 @@ class _SignedImageTileState extends State<SignedImageTile> {
     }
   }
 
-  Future<void> _openFullscreen(BuildContext context, Uint8List bytes) async {
+  Future<void> _openFullscreen(BuildContext context) async {
     final gallery = widget.gallery;
     final initial = gallery.indexOf(widget.attachmentId ?? '');
     final controller = PageController(initialPage: initial < 0 ? 0 : initial);
     final conn = widget.connection;
-    final generation = conn.generation;
+    final privacyRevision = conn.privacyRevision;
     await showDialog<void>(
       context: context,
       builder: (ctx) => Dialog.fullscreen(
@@ -104,10 +128,18 @@ class _SignedImageTileState extends State<SignedImageTile> {
             ListenableBuilder(
               listenable: conn,
               builder: (_, _) {
-                if (conn.generation != generation) {
+                if (conn.privacyRevision != privacyRevision) {
                   return const SizedBox.shrink();
                 }
-                if (initial < 0 || gallery.length == 1) return _zoom(bytes);
+                if (initial < 0 || gallery.length == 1) {
+                  return SignedImageTile(
+                    connection: conn,
+                    attachmentId: widget.attachmentId,
+                    threadId: widget.threadId,
+                    workspacePath: widget.workspacePath,
+                    fullscreen: true,
+                  );
+                }
                 return PageView.builder(
                   controller: controller,
                   itemCount: gallery.length,
@@ -211,8 +243,12 @@ class _SignedImageTileState extends State<SignedImageTile> {
       1600,
     );
 
+    if (_future == null) {
+      if (!widget.connection.ready) return const SizedBox(height: 120);
+      _load();
+    }
     return FutureBuilder<Uint8List>(
-      key: ValueKey((_attempt, _generation)),
+      key: ObjectKey(_future),
       future: _future,
       builder: (context, snapshot) {
         if (widget.connection.generation != _generation) {
@@ -264,10 +300,7 @@ class _SignedImageTileState extends State<SignedImageTile> {
                 ),
                 const SizedBox(width: 6),
                 TextButton(
-                  onPressed: () => setState(() {
-                    _attempt++;
-                    _load();
-                  }),
+                  onPressed: () => setState(_resetImage),
                   child: const Text('重试'),
                 ),
               ],
@@ -277,7 +310,7 @@ class _SignedImageTileState extends State<SignedImageTile> {
         final bytes = snapshot.data!;
         if (widget.fullscreen) return _zoom(bytes);
         return GestureDetector(
-          onTap: () => _openFullscreen(context, bytes),
+          onTap: () => _openFullscreen(context),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(12),
             child: ConstrainedBox(

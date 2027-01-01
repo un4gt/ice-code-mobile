@@ -1,6 +1,7 @@
 package dev.icecode.mobile
 
 import android.content.Intent
+import android.os.SystemClock
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -8,10 +9,26 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var pendingSharedText: String? = null
     private var shareChannel: MethodChannel? = null
+    private var stoppedAtMs: Long? = null
+
+    override fun onStop() {
+        if (stoppedAtMs == null) stoppedAtMs = SystemClock.elapsedRealtime()
+        super.onStop()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         UpdateChannel(applicationContext).register(flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.icecode.mobile/lifecycle")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "consumeBackgroundDuration") {
+                    val start = stoppedAtMs
+                    stoppedAtMs = null
+                    result.success(start?.let { SystemClock.elapsedRealtime() - it })
+                } else {
+                    result.notImplemented()
+                }
+            }
         pendingSharedText = extractSharedText(intent)
         shareChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

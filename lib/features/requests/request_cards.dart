@@ -140,7 +140,7 @@ class PendingApprovalCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final reqId = approval.requestId ?? '';
     final busy = connection.respondingRequestIds.contains(reqId);
-    final canOperate = connection.canOperate;
+    final canOperate = connection.canOperateThread;
 
     final kindLabel = switch (approval.requestKind) {
       'command' => '命令执行审批',
@@ -438,7 +438,7 @@ class _PendingUserInputCardState extends State<PendingUserInputCard> {
     final row = widget.questionRow;
     final reqId = row.requestId ?? '';
     final busy = widget.connection.respondingRequestIds.contains(reqId);
-    final canOperate = widget.connection.canOperate;
+    final canOperate = widget.connection.canOperateThread;
     final count = row.questions.length;
 
     if (_collapsed) {

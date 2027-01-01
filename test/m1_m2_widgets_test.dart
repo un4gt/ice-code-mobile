@@ -76,6 +76,7 @@ void main() {
     addTearDown(connection.dispose);
 
     // 1. First pending approval lacks prompt & reason -> hides '允许一次', shows safety warning!
+    connection.openThread('t1');
     connection.workspace.applyDetail(
       Transcript(
         detailFixture(
@@ -244,6 +245,16 @@ void main() {
     expect(find.byKey(const ValueKey('nav-tab-settings')), findsOneWidget);
     expect(find.byKey(const ValueKey('section-header-active')), findsOneWidget);
 
+    // The current environment is shown on demand, separate from thread titles.
+    expect(find.text('Windows'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('environments')));
+    await tester.pumpAndSettle();
+    expect(find.text('Windows'), findsOneWidget);
+    expect(find.text('Ubuntu'), findsOneWidget);
+    await tester.tap(find.text('Windows'));
+    await tester.pumpAndSettle();
+    expect(find.text('Windows'), findsNothing);
+
     // Switch across Usage -> Settings -> Chats tabs on portrait
     await tester.tap(find.byKey(const ValueKey('nav-tab-usage')));
     await tester.pumpAndSettle();
@@ -271,6 +282,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(BackButton), findsOneWidget);
+    expect(find.text('ICE Code Mobile  ·  进行中'), findsOneWidget);
+    expect(find.textContaining('Windows  ·  ICE Code Mobile'), findsNothing);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     expect(connection.threadId, isNull);
@@ -294,6 +307,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('从左侧选择一个会话'), findsOneWidget);
+    expect(find.text('Windows'), findsNothing);
+    expect(find.byTooltip('Windows'), findsNothing);
     await tester.tap(find.textContaining('Windows · 优化').first);
     await tester.pump();
     connection.workspace.applyDetail(
@@ -302,6 +317,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('home-search')), findsOneWidget);
     expect(find.byKey(const ValueKey('timeline')), findsOneWidget);
+
+    // The tablet keyboard leaves less height than the navigation rail needs.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 460);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final environments = find.byIcon(Icons.computer_rounded).first;
+    await tester.ensureVisible(environments);
+    await tester.pumpAndSettle();
+    expect(environments.hitTestable(), findsOneWidget);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
 
     // Dragging the split-pane resize handle adjusts & persists thread list width
     final listPaneFinder = find.byKey(const ValueKey('chats-split-list-pane'));
@@ -378,7 +405,12 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('settings-node-providers')));
     await tester.pumpAndSettle();
     expect(find.text('Codex'), findsOneWidget);
+    expect(find.textContaining('GPT-6.3-Astra'), findsNothing);
+    await tester.tap(find.text('管理本机模型'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('GPT-6.3-Astra'), findsOneWidget);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
 
     final treeScrollable = find.descendant(
       of: find.byKey(const ValueKey('settings-directory-tree')),

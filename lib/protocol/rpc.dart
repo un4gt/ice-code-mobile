@@ -31,6 +31,8 @@ class _Subscription {
   final void Function(IceError) failed;
   Timer? timeout;
   bool hasSnapshot;
+  bool receivedFrame = false;
+  final Stopwatch initialSync = Stopwatch()..start();
 }
 
 class _PendingQuery {
@@ -149,27 +151,30 @@ class Rpc {
     }
   }
 
-  Future<Object?> probe() => request('server.probe', const {});
+  Future<Object?> probe({Duration? timeout}) =>
+      request('server.probe', const {}, timeout: timeout);
 
-  Future<List<ProviderCatalogInfo>> refreshProviders({
-    String? instanceId,
-    bool fresh = true,
-  }) async {
-    final res = await request(
-      'server.refreshProviders',
-      {
-        'instanceId': ?instanceId,
-        'fresh': fresh,
-      },
-      timeout: const Duration(seconds: 45),
-    );
-    if (res is Json && res['providers'] is List) {
-      return [
-        for (final item in res['providers'] as List)
-          if (item is Json) ProviderCatalogInfo.fromJson(item),
-      ];
+  Future<Configuration> getConfig() async {
+    final res = await request('server.getConfig', const {});
+    if (res is! Json || res['environment'] is! Json) {
+      throw const IceError('主机配置不完整');
     }
-    return const [];
+    final providers = res['providers'];
+    if (providers is! List) {
+      throw const IceError('主机模型目录不完整');
+    }
+    final ids = <String>{};
+    for (final item in providers) {
+      if (item is! Json ||
+          item['models'] is! List ||
+          item['availability'] is! String ||
+          item['instanceId'] is! String ||
+          (item['instanceId'] as String).isEmpty ||
+          !ids.add(item['instanceId'] as String)) {
+        throw const IceError('主机模型目录不完整');
+      }
+    }
+    return Configuration.fromConfigJson(res);
   }
 
   Future<Json> launchThread({
@@ -452,7 +457,9 @@ class Rpc {
     if (_pong != null || _closed) return;
     _ping = Timer(idle, () {
       _send({'_tag': 'Ping'});
-      _pong = Timer(pongTimeout, _lost);
+      _pong = Timer(pongTimeout, () {
+        _lost(const IceError('心跳超时', retry: true, code: 'heartbeat_timeout'));
+      });
     });
   }
 
@@ -655,19 +662,33 @@ class Rpc {
       return;
     }
     if (sub == null || frame.kind != FrameKind.chunk) return;
-    onMetric?.call(
-      operation: 'chunk.${sub.topic.tag}',
-      outcome: 'decoded',
-      elapsedMs: decodeMs,
-      bytesReceived: charLen,
-      subscriptions: subscriptions,
-      peakQueue: peakWaiting,
-    );
+    // Streaming updates can arrive many times per second. Keep first-frame
+    // timing without pushing recovery events out of the diagnostics buffer.
+    if (!sub.receivedFrame) {
+      sub.receivedFrame = true;
+      onMetric?.call(
+        operation: 'chunk.${sub.topic.tag}',
+        outcome: 'decoded',
+        elapsedMs: decodeMs,
+        bytesReceived: charLen,
+        subscriptions: subscriptions,
+        peakQueue: peakWaiting,
+      );
+    }
     for (final update in frame.updates) {
       if (_subscriptions[id] != sub) break;
       if (update is Synchronized) {
         if (!sub.hasSnapshot) throw const IceError('服务器未提供初始快照');
         sub.timeout?.cancel();
+        if (sub.initialSync.isRunning) {
+          sub.initialSync.stop();
+          onMetric?.call(
+            operation: 'sync.${sub.topic.tag}',
+            outcome: 'ok',
+            elapsedMs: sub.initialSync.elapsedMilliseconds,
+            subscriptions: subscriptions,
+          );
+        }
       } else if (update is SnapshotRequired) {
         sub.timeout?.cancel();
       } else {
@@ -690,6 +711,20 @@ class Rpc {
 
   void _lost([IceError error = const IceError('连接中断', retry: true)]) {
     if (_closed) return;
+    onMetric?.call(
+      operation: switch (error.code) {
+        'heartbeat_timeout' => 'ws.heartbeat_timeout',
+        _ when error.retry => 'ws.transport_closed',
+        _ => 'ws.protocol_failure',
+      },
+      outcome: switch (error.code) {
+        'heartbeat_timeout' => 'timeout',
+        _ when error.retry => 'offline',
+        _ => 'failed',
+      },
+      elapsedMs: 0,
+      subscriptions: subscriptions,
+    );
     close();
     onLost(error);
   }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +41,171 @@ void main() {
     await connection.pair(PairingLink.parse(host.link));
     await until(() => connection.ready);
   }
+
+  test('同步额度只读主机配置，失败和延迟响应不影响运行中的 Antigravity', () async {
+    Json antigravity(int percent) => {
+      ...defaultProvidersFixture().first,
+      'driver': 'antigravity',
+      'instanceId': 'antigravity',
+      'displayName': 'Antigravity',
+      'models': [
+        {'slug': 'gemini', 'name': 'Gemini'},
+      ],
+      'usageLimits': {
+        'checkedAt': '2026-12-31T22:43:00Z',
+        'windows': [
+          {'label': 'Gemini', 'usedPercent': percent},
+        ],
+      },
+    };
+    host.customProviders = [antigravity(20), ...defaultProvidersFixture()];
+    final snapshot = detailFixture(
+      'Win',
+      't0',
+      count: 1,
+      runs: [
+        {'id': _run1, 'threadId': 't0', 'status': 'running', 'ordinal': 1},
+      ],
+    );
+    final thread = snapshot['projection']['thread'] as Json;
+    thread['providerInstanceId'] = 'antigravity';
+    thread['modelSelection'] = {'instanceId': 'antigravity', 'model': 'gemini'};
+    host.customThreads['t0'] = snapshot;
+    await pairAndWait();
+    connection.openThread('t0');
+    await until(() => connection.workspace.detail.value?.activeRun != null);
+    final workspace = connection.workspace;
+    final before = workspace.config.value!;
+    final detail = workspace.detail.value;
+    expect(detail!.providerInstanceId, 'antigravity');
+    expect(before.providers.first.usageWindows.single.usedPercent, 20);
+    await expectLater(
+      connection.queryAntigravityQuota('antigravity'),
+      throwsA(isA<IceError>()),
+    );
+    expect(host.antigravityActions, isEmpty);
+
+    host.failGetConfig = true;
+    await expectLater(
+      connection.syncProviderCatalog(),
+      throwsA(isA<IceError>()),
+    );
+    host.failGetConfig = false;
+    for (final invalid in [
+      {'environment': host.descriptor, 'providers': []},
+      {
+        'environment': host.descriptor,
+        'providers': [<String, dynamic>{}],
+      },
+      {
+        'environment': {...host.descriptor, 'environmentId': ubuntu},
+        'providers': defaultProvidersFixture(),
+      },
+    ]) {
+      host.getConfigResponse = invalid;
+      await expectLater(
+        connection.syncProviderCatalog(),
+        throwsA(isA<IceError>()),
+      );
+      expect(workspace.config.value, same(before));
+    }
+
+    host.getConfigResponse = null;
+    host.customProviders = [antigravity(42), ...defaultProvidersFixture()];
+    await connection.syncProviderCatalog();
+    final updated = workspace.config.value!;
+    expect(updated.providers, hasLength(3));
+    expect(updated.providers.first.usageWindows.single.usedPercent, 42);
+    expect(
+      updated.providers.first.usageCheckedAt,
+      DateTime.utc(2026, 12, 31, 22, 43),
+    );
+    expect(updated.providers.first.isAvailable, isTrue);
+
+    final delayed = Completer<Json>();
+    host.getConfigResponse = delayed.future;
+    final request = connection.syncProviderCatalog();
+    workspace.applyProviderStatuses(before.providers);
+    delayed.complete({
+      'environment': host.descriptor,
+      'providers': host.customProviders,
+    });
+    await request;
+    expect(workspace.config.value!.providers, same(before.providers));
+    expect(workspace.detail.value, same(detail));
+    expect(workspace.detail.value!.activeRun!.id, _run1);
+    expect(connection.ready, isTrue);
+    expect(host.tags.where((tag) => tag == 'server.getConfig'), hasLength(6));
+    expect(host.tags, isNot(contains('server.refreshProviders')));
+  });
+
+  test('Antigravity 只查询指定 Google 实例，等待新额度和成功回执且不发起全局探测', () async {
+    host.allowManageProviders = true;
+    host.settings = {
+      'providerInstances': {
+        'work': {
+          'config': {'authMethod': 'oauth-personal'},
+        },
+        'api': {
+          'config': {'authMethod': 'gemini-api-key'},
+        },
+      },
+    };
+    List<Json> catalogs(int percent) => [
+      for (final id in ['work', 'api'])
+        {
+          ...defaultProvidersFixture().first,
+          'driver': 'antigravity',
+          'instanceId': id,
+          'usageLimits': {
+            'checkedAt': DateTime.utc(2027, 1, 1, 6, percent).toIso8601String(),
+            'windows': [
+              {'label': 'Gemini', 'usedPercent': id == 'work' ? percent : 10},
+            ],
+          },
+        },
+      ...defaultProvidersFixture(),
+    ];
+    host.customProviders = catalogs(20);
+    await pairAndWait();
+    expect(connection.canQueryQuota('work'), isTrue);
+    expect(connection.canQueryQuota('api'), isFalse);
+    expect(connection.canQueryQuota('codex'), isFalse);
+    final before = connection.workspace.config.value!;
+    await expectLater(
+      connection.queryAntigravityQuota('work'),
+      throwsA(isA<IceError>()),
+    );
+    expect(connection.workspace.config.value, same(before));
+    expect(connection.queryingQuota('work'), isFalse);
+    for (final percent in [21, 22]) {
+      host.quotaReplyFirst = percent == 22;
+      host.quotaUpdate = catalogs(percent);
+      final result = connection.queryAntigravityQuota('work');
+      expect(connection.queryingQuota('work'), isTrue);
+      await expectLater(
+        connection.queryAntigravityQuota('work'),
+        throwsA(isA<IceError>()),
+      );
+      expect(await result, isTrue);
+      final providers = connection.workspace.config.value!.providers;
+      expect(providers.first.usageWindows.single.usedPercent, percent);
+      expect(providers[1].usageWindows.single.usedPercent, 10);
+      expect(providers.every((provider) => provider.isAvailable), isTrue);
+    }
+    expect(host.antigravityActions, hasLength(3));
+    expect(
+      host.antigravityActions,
+      everyElement(
+        equals({
+          'instanceId': 'work',
+          'action': {'operation': 'refreshQuota'},
+        }),
+      ),
+    );
+    expect(host.tags, isNot(contains('server.refreshProviders')));
+    expect(host.tags, isNot(contains('server.getConfig')));
+  });
 
   test('绕过界面提交裁剪审批或跨会话响应时不发送 RPC', () async {
     host.customThreads['t0'] = detailFixture(

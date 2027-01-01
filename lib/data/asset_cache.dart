@@ -16,14 +16,27 @@ class AssetCache {
   final _bytes = <String, Uint8List>{};
   final _inflight = <String, Future<Uint8List>>{};
   int _currentBytes = 0;
+  int _generation = 0;
 
   int get currentBytes => _currentBytes;
   int get entryCount => _bytes.length;
 
-  void clear() {
+  void _rememberUrl(String key, SignedAssetUrl url) {
+    _signedUrls.remove(key);
+    if (_signedUrls.length >= 256) _signedUrls.remove(_signedUrls.keys.first);
+    _signedUrls[key] = url;
+  }
+
+  // Invalidate signed URLs and downloads without dropping verified image bytes.
+  void invalidateRequests() {
+    _generation++;
     _signedUrls.clear();
-    _bytes.clear();
     _inflight.clear();
+  }
+
+  void clear() {
+    invalidateRequests();
+    _bytes.clear();
     _currentBytes = 0;
   }
 
@@ -95,9 +108,11 @@ class AssetCache {
     final active = _inflight[cacheKey];
     if (active != null) return active;
 
+    final generation = _generation;
     final task = () async {
       try {
         return await _fetchWithSingleRemint(
+          generation: generation,
           cacheKey: cacheKey,
           credential: credential,
           gateway: gateway,
@@ -105,7 +120,7 @@ class AssetCache {
           resource: resource,
         );
       } finally {
-        _inflight.remove(cacheKey);
+        if (_generation == generation) _inflight.remove(cacheKey);
       }
     }();
     _inflight[cacheKey] = task;
@@ -113,17 +128,23 @@ class AssetCache {
   }
 
   Future<Uint8List> _fetchWithSingleRemint({
+    required int generation,
     required String cacheKey,
     required Credential credential,
     required Gateway gateway,
     required Rpc rpc,
     required Json resource,
   }) async {
+    void checkCurrent() {
+      if (generation != _generation) throw const IceError('图片请求已失效');
+    }
+
     var signed = _signedUrls[cacheKey];
     var mintedFresh = false;
     if (signed == null || signed.isExpired(DateTime.now())) {
       signed = await rpc.createAssetUrl(resource);
-      _signedUrls[cacheKey] = signed;
+      checkCurrent();
+      _rememberUrl(cacheKey, signed);
       mintedFresh = true;
     }
     try {
@@ -131,17 +152,21 @@ class AssetCache {
         credential,
         signed.relativeUrl,
       );
+      checkCurrent();
       _putBytes(cacheKey, data);
       return data;
     } on IceError catch (error) {
       if (error.status == 404 && !mintedFresh) {
+        checkCurrent();
         _signedUrls.remove(cacheKey);
         final reminted = await rpc.createAssetUrl(resource);
-        _signedUrls[cacheKey] = reminted;
+        checkCurrent();
+        _rememberUrl(cacheKey, reminted);
         final data = await gateway.downloadAssetBytes(
           credential,
           reminted.relativeUrl,
         );
+        checkCurrent();
         _putBytes(cacheKey, data);
         return data;
       }
@@ -156,6 +181,7 @@ class AssetCache {
     while (_currentBytes + bytes.length > maxBytes && _bytes.isNotEmpty) {
       final oldestKey = _bytes.keys.first;
       final removed = _bytes.remove(oldestKey)!;
+      _signedUrls.remove(oldestKey);
       _currentBytes -= removed.length;
     }
     _bytes[key] = bytes;

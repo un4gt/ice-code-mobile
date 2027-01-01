@@ -144,6 +144,15 @@ class DiagnosticsLog extends ChangeNotifier {
     'rpc_error',
     'snapshot_required',
     'sequence_gap',
+    'queue_transition',
+    'hit',
+    'miss',
+    'changed',
+    'expired',
+    'suppressed',
+    'retryable',
+    'snapshot',
+    'delta',
   };
 
   static String _sanitizeOperation(String raw) {

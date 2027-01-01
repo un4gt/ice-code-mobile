@@ -148,9 +148,10 @@ class Workspace {
     }
   }
 
-  void applyShell(Shell next) {
+  void applyShell(Shell next, {bool replaceBaseline = false}) {
     final previous = directory.value;
-    if (previous != null &&
+    if (!replaceBaseline &&
+        previous != null &&
         (previous.epoch == null ||
             next.epoch == null ||
             previous.epoch == next.epoch) &&
@@ -173,9 +174,10 @@ class Workspace {
     return result.outcome;
   }
 
-  void applyDetail(Transcript next) {
+  void applyDetail(Transcript next, {bool replaceBaseline = false}) {
     final previous = detail.value;
-    if (previous != null &&
+    if (!replaceBaseline &&
+        previous != null &&
         previous.threadId == next.threadId &&
         (previous.epoch == null ||
             next.epoch == null ||

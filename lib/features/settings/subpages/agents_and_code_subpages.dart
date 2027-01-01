@@ -6,6 +6,7 @@ import '../../../connection/connection.dart';
 import '../../../protocol/session.dart';
 import '../../../protocol/snapshots.dart';
 import '../../../widgets/ice_filter_popover.dart';
+import '../../../widgets/model_catalog_sheet.dart';
 import '../settings_shared_widgets.dart';
 
 const _sectionGap = SizedBox(height: 24);
@@ -107,24 +108,43 @@ class _ProvidersSubpageState extends State<ProvidersSubpage> {
   Future<void> _refresh() async {
     final connection = widget.connection;
     if (_refreshing || !connection.ready) return;
+    final generation = connection.generation;
     setState(() => _refreshing = true);
+    final isEn = IceStrings.of(context).isEn;
+    String message;
     try {
-      await connection.refreshProviderCatalogs(fresh: true);
+      await connection.syncProviderCatalog();
+      message = isEn ? 'Host data synced' : '已同步主机数据';
     } catch (_) {
-      if (!mounted) return;
-      final isEn = IceStrings.of(context).isEn;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isEn
-                ? 'Could not refresh providers. Check the host connection and try again.'
-                : '刷新 Provider 失败，请检查主机连接后重试。',
-          ),
-        ),
-      );
+      message = isEn ? 'Sync failed. Showing previous data.' : '同步失败，已保留上次数据';
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
+    if (!mounted || generation != connection.generation) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _queryQuota(ProviderCatalogInfo provider) async {
+    final connection = widget.connection;
+    final generation = connection.generation;
+    final isEn = IceStrings.of(context).isEn;
+    String message;
+    try {
+      final updated = await connection.queryAntigravityQuota(
+        provider.instanceId,
+      );
+      message = updated
+          ? (isEn ? 'Quota updated' : '额度已更新')
+          : (isEn ? 'Waiting for a new quota report' : '暂未收到新的额度数据');
+    } catch (_) {
+      message = isEn ? 'Quota query failed' : '额度查询失败';
+    }
+    if (!mounted || generation != connection.generation) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('${provider.displayName} · $message')),
+    );
   }
 
   @override
@@ -142,17 +162,13 @@ class _ProvidersSubpageState extends State<ProvidersSubpage> {
             : _text(titleModel);
         return [
           SettingsGroupLabel(
-            isEn ? 'Provider status & models' : 'Provider 状态与模型',
-            trailing: IconButton(
-              tooltip: _refreshing
-                  ? (isEn ? 'Refreshing…' : '刷新中…')
-                  : (isEn ? 'Refresh providers' : '刷新 Provider'),
+            isEn ? 'Providers' : 'Provider 状态',
+            trailing: TextButton(
               onPressed: connection.ready && !_refreshing ? _refresh : null,
-              icon: Icon(
+              child: Text(
                 _refreshing
-                    ? Icons.hourglass_top_rounded
-                    : Icons.refresh_rounded,
-                size: 21,
+                    ? (isEn ? 'Syncing…' : '同步中…')
+                    : (isEn ? 'Sync host data' : '同步主机数据'),
               ),
             ),
           ),
@@ -202,7 +218,7 @@ class _ProvidersSubpageState extends State<ProvidersSubpage> {
           SettingsActionTile(
             leading: ProviderBrandGlyph(provider: entry.key, size: 24),
             title: _providerName(entry.key),
-            subtitle: entry.value.join(' · '),
+            subtitle: entry.value.join('\n'),
             trailing: SettingsStatusPill(
               label: isEn ? 'From threads' : '来自会话',
               accent: true,
@@ -219,10 +235,22 @@ class _ProvidersSubpageState extends State<ProvidersSubpage> {
       ProviderCatalogInfo(installed: false) => isEn ? 'Not installed' : '未安装',
       _ => isEn ? 'Unavailable' : '不可用',
     };
-    final models = <String>{
-      for (final model in provider.models)
-        ?(_text(model.name) ?? _text(model.slug)),
-    };
+    final connection = widget.connection;
+    final catalog = connection.modelCatalog;
+    final canQuery = connection.canQueryQuota(provider.instanceId);
+    final querying = connection.queryingQuota(provider.instanceId);
+    final models = catalog.models(provider);
+    final visibleCount = models
+        .where((model) => !catalog.isHidden(provider.instanceId, model))
+        .length;
+    final checked = provider.usageCheckedAt?.toLocal();
+    final local = MaterialLocalizations.of(context);
+    final checkedTime = checked == null
+        ? null
+        : local.formatTimeOfDay(
+            TimeOfDay.fromDateTime(checked),
+            alwaysUse24HourFormat: connection.preferences.use24HourTime,
+          );
     return SettingsGroupCard(
       children: [
         SettingsActionTile(
@@ -239,20 +267,61 @@ class _ProvidersSubpageState extends State<ProvidersSubpage> {
             positive: provider.isAvailable,
           ),
         ),
-        if (models.isNotEmpty)
-          SettingsActionTile(
-            icon: Icons.memory_rounded,
-            title: isEn ? 'Models' : '模型',
-            subtitle: models.join(' · '),
-          ),
-        if (provider.usageWindows.isNotEmpty)
+        if (canQuery || provider.usageWindows.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            provider.usageWindows.isEmpty
+                                ? (isEn ? 'Quota' : '额度')
+                                : (isEn
+                                      ? 'Quota · Last host report'
+                                      : '额度 · 主机最近上报'),
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          if (checked != null)
+                            Text(
+                              '${local.formatShortDate(checked)} $checkedTime',
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (canQuery)
+                      TextButton(
+                        onPressed: querying
+                            ? null
+                            : () => _queryQuota(provider),
+                        child: Text(
+                          querying
+                              ? (isEn ? 'Checking…' : '查询中…')
+                              : (isEn ? 'Check quota' : '查询额度'),
+                        ),
+                      ),
+                  ],
+                ),
                 for (final window in provider.usageWindows)
                   _quotaBar(window, isEn),
               ],
+            ),
+          ),
+        if (models.isNotEmpty)
+          SettingsActionTile(
+            icon: Icons.tune_rounded,
+            title: isEn ? 'Models on this device' : '管理本机模型',
+            trailingText: '$visibleCount / ${models.length}',
+            showChevron: true,
+            onTap: () => showModelCatalog(
+              context,
+              connection: widget.connection,
+              manageInstance: provider.instanceId,
             ),
           ),
       ],
@@ -314,14 +383,20 @@ class ThreadsSubpage extends StatelessWidget {
       connection: connection,
       selectedEnvFilterId: selectedEnvFilterId,
       sections: (isEn, config, directory) {
+        final catalog = connection.modelCatalog;
         final slugs = <String>{
-          for (final provider
-              in config?.providers ?? const <ProviderCatalogInfo>[])
-            if (provider.isAvailable)
-              for (final model in provider.models) ?_text(model.slug),
-          for (final thread
-              in directory?.threads.values ?? const <ThreadSummary>[])
-            ?_text(thread.modelSelection.model),
+          for (final provider in catalog.availableProviders(
+            'approval-required',
+          ))
+            for (final model in catalog.visibleModels(provider)) model.slug,
+          if (config == null || config.providers.isEmpty)
+            for (final thread
+                in directory?.threads.values ?? const <ThreadSummary>[])
+              if (!catalog.isHiddenSlug(
+                thread.modelSelection.instanceId,
+                thread.modelSelection.model,
+              ))
+                ?_text(thread.modelSelection.model),
         };
         final models = {for (final slug in slugs) slug: slug};
         return [
@@ -331,14 +406,18 @@ class ThreadsSubpage extends StatelessWidget {
               _choiceTile(
                 icon: Icons.auto_awesome_outlined,
                 title: isEn ? 'Default model' : '默认模型',
-                value: prefs.defaultModelSlug,
+                value: slugs.contains(prefs.defaultModelSlug)
+                    ? prefs.defaultModelSlug
+                    : '',
                 options: {'': isEn ? 'Automatic' : '自动选择', ...models},
                 onChanged: prefs.setDefaultModelSlug,
               ),
               _choiceTile(
                 icon: Icons.swap_horiz_rounded,
                 title: isEn ? 'Fallback model' : '备选模型',
-                value: prefs.fallbackModelSlug,
+                value: slugs.contains(prefs.fallbackModelSlug)
+                    ? prefs.fallbackModelSlug
+                    : '',
                 options: {'': isEn ? 'None' : '无', ...models},
                 onChanged: prefs.setFallbackModelSlug,
               ),

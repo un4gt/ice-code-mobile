@@ -1,11 +1,16 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../../app/i18n.dart';
+import '../../app/layout.dart';
+import '../../app/theme.dart';
 import '../../connection/connection.dart';
 import '../../data/local_store.dart';
 import '../../protocol/models.dart' show inferMimeTypeFromName;
+import '../../widgets/ice_picker.dart';
 
 export '../../protocol/models.dart' show inferMimeTypeFromName;
 
@@ -13,8 +18,63 @@ Future<void> pickAttachmentsForDraft({
   required BuildContext context,
   required Connection connection,
   required String draftKey,
-  required bool imagesOnly,
+  String? threadId,
 }) async {
+  final generation = connection.generation;
+  final en = IceStrings.of(context).isEn;
+  final shortSide = MediaQuery.sizeOf(context).shortestSide;
+  // Keep the same width when rotating a tablet, with at least 16 dp on either side.
+  final sheetWidth = shortSide < WorkspaceLayoutSpec.kCompactMaxWidth
+      ? double.infinity
+      : math.min(iceActionSheetMaxWidth, shortSide - 32);
+  FocusScope.of(context).unfocus();
+  final imagesOnly = await showIceActionSheet<bool>(
+    context: context,
+    maxWidth: sheetWidth,
+    builder: (context) {
+      final shell = IceShellColors.of(context);
+      Widget action(bool image, String title, IconData icon, int limit) {
+        final mib = limit / (1024 * 1024);
+        final amount = mib == mib.truncate()
+            ? mib.toStringAsFixed(0)
+            : mib.toStringAsFixed(1);
+        return ListTile(
+          leading: Icon(icon, size: 20, color: shell.ink),
+          title: Text(title),
+          trailing: Text(
+            '≤ $amount MiB',
+            style: TextStyle(color: shell.muted, fontSize: 13),
+          ),
+          onTap: () => Navigator.pop(context, image),
+        );
+      }
+
+      return IcePickerGroup(
+        children: [
+          action(
+            true,
+            en ? 'Choose image' : '选择图片',
+            Icons.image_outlined,
+            Connection.maxImageBytes,
+          ),
+          action(
+            false,
+            en ? 'Choose file' : '选择文件',
+            Icons.attach_file_rounded,
+            connection.maxFileUploadBytes,
+          ),
+        ],
+      );
+    },
+  );
+  if (!context.mounted ||
+      imagesOnly == null ||
+      generation != connection.generation ||
+      !connection.canOperate ||
+      (threadId != null &&
+          connection.workspace.detail.value?.threadId != threadId)) {
+    return;
+  }
   connection.onAppInactive();
   List<PlatformFile> files;
   try {

@@ -23,7 +23,7 @@ List<ObjectMap> defaultProvidersFixture() => [
     'enabled': true,
     'installed': true,
     'status': 'ready',
-    'availability': 'ready',
+    'availability': 'available',
     'supportedRuntimeModes': ['approval-required', 'auto', 'full-access'],
     'capabilities': {
       'supportsImages': true,
@@ -75,7 +75,7 @@ List<ObjectMap> defaultProvidersFixture() => [
     'enabled': true,
     'installed': true,
     'status': 'ready',
-    'availability': 'ready',
+    'availability': 'available',
     'supportedRuntimeModes': ['approval-required', 'full-access'],
     'capabilities': {
       'supportsImages': true,
@@ -304,12 +304,15 @@ class IceServer {
   bool dropDirectory = false;
   bool allowRead = true;
   bool allowOperate = false;
+  bool allowManageProviders = false;
   bool allowReadFiles = false;
   bool allowReadDiagnostics = false;
   bool ubuntuOnly = false;
   bool ubuntuOnline = true;
   bool ignoreProbe = false;
   bool ignoreShell = false;
+  bool deferThreadSync = false;
+  ObjectMap? shellSubscriptionPayload;
   int count = 12;
   int rows = 6;
   int historyBytes = 0;
@@ -329,6 +332,12 @@ class IceServer {
   // Extended M1 / M2 test controls
   List<ObjectMap>? customEnvironments;
   List<ObjectMap>? customProviders;
+  bool failGetConfig = false;
+  FutureOr<ObjectMap>? getConfigResponse;
+  ObjectMap settings = {};
+  final antigravityActions = <ObjectMap>[];
+  List<ObjectMap>? quotaUpdate;
+  bool quotaReplyFirst = false;
   ObjectMap? customShellEvent;
   final customThreads = <String, ObjectMap>{};
   final dispatchedCommands = <ObjectMap>[];
@@ -359,6 +368,7 @@ class IceServer {
   List<String> get _grantedPermissions => [
     if (allowRead) 'orchestration:read',
     if (allowOperate) 'orchestration:operate',
+    if (allowManageProviders) 'providers:manage',
     if (allowReadFiles) 'filesystem:read',
     if (allowReadDiagnostics) 'diagnostics:read',
   ];
@@ -694,10 +704,12 @@ class IceServer {
                 if (wrongConfig) 'environmentId': ubuntu,
               },
               'providers': customProviders ?? defaultProvidersFixture(),
+              'settings': settings,
             },
           }, initial: true),
         );
       case 'orchestration.subscribeShell':
+        shellSubscriptionPayload = payload;
         if (ignoreShell) return;
         shellSubscription = id;
         if (dropDirectory) {
@@ -716,15 +728,49 @@ class IceServer {
         }
         _trySend(
           ws,
-          chunk(id, _currentThreadEvent(selectedThread!), initial: true),
+          chunk(
+            id,
+            _currentThreadEvent(selectedThread!),
+            initial: !deferThreadSync,
+          ),
         );
       case 'server.probe':
         if (ignoreProbe) return;
         _sendSuccess(ws, id, {});
+      case 'server.getConfig':
+        if (failGetConfig) {
+          _sendFailure(ws, id, '无法读取主机配置', code: 'unavailable');
+          return;
+        }
+        _sendSuccess(
+          ws,
+          id,
+          await getConfigResponse ?? {
+            'environment': descriptor,
+            'providers': customProviders ?? defaultProvidersFixture(),
+            'settings': settings,
+          },
+        );
+      case 'server.antigravityAction':
+        antigravityActions.add(payload);
+        final providers = quotaUpdate;
+        if (!allowManageProviders || providers == null) {
+          _sendFailure(ws, id, 'Quota unavailable');
+          return;
+        }
+        if (quotaReplyFirst) _sendSuccess(ws, id, null);
+        customProviders = providers;
+        _trySend(
+          ws,
+          chunk(configSubscription!, {
+            'version': 1,
+            'type': 'providerStatuses',
+            'payload': {'providers': providers},
+          }),
+        );
+        if (!quotaReplyFirst) _sendSuccess(ws, id, null);
       case 'server.refreshProviders':
-        _sendSuccess(ws, id, {
-          'providers': customProviders ?? defaultProvidersFixture(),
-        });
+        _sendFailure(ws, id, 'Unexpected global provider scan');
       case 'orchestration.launchThread':
         if (!allowOperate) {
           _sendFailure(ws, id, '权限不足', code: 'permission_denied');

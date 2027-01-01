@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../app/i18n.dart';
+import '../../app/theme.dart';
 import '../../connection/connection.dart';
 import '../../data/local_store.dart';
 import '../../protocol/snapshots.dart';
+import '../../widgets/ice_filter_popover.dart';
+import '../../widgets/ice_picker.dart';
+import '../../widgets/model_catalog_sheet.dart';
 import '../attachments/attachment_picker.dart';
 
 /// Queue inspection & actions sheet (T3 `ThreadQueueControl` reference):
@@ -160,7 +165,7 @@ class _ThreadQueueSheetState extends State<ThreadQueueSheet> {
         final detail = widget.connection.workspace.detail.value!;
         final queued = detail.queuedRuns;
         final activeRun = detail.activeRun;
-        final canOperate = widget.connection.canOperate;
+        final canOperate = widget.connection.canOperateThread;
 
         return SafeArea(
           child: Padding(
@@ -372,7 +377,6 @@ class NewTaskPage extends StatefulWidget {
 class _NewTaskPageState extends State<NewTaskPage> {
   final _textController = TextEditingController();
   String? _projectId;
-  ModelConfigInfo? _modelSelection;
   bool _launching = false;
   bool _refreshingCatalog = false;
   String? _error;
@@ -388,7 +392,7 @@ class _NewTaskPageState extends State<NewTaskPage> {
     _projectId =
         widget.initialProjectId ??
         (projects.isNotEmpty ? projects.first.id : null);
-    _syncDefaults();
+    _restoreDraftText();
   }
 
   @override
@@ -397,80 +401,36 @@ class _NewTaskPageState extends State<NewTaskPage> {
     super.dispose();
   }
 
-  void _syncDefaults() {
-    final conn = widget.connection;
-    final draft = conn.draftFor(_draftKey);
-    if (_textController.text != draft.text) {
-      _textController.text = draft.text;
-    }
-    if (draft.modelSelection != null &&
-        draft.modelSelection!.model.isNotEmpty) {
-      _modelSelection = draft.modelSelection;
-      return;
-    }
-    final shell = conn.workspace.directory.value;
-    final project = _projectId != null ? shell?.projects[_projectId] : null;
-    final providers = conn.workspace.config.value?.providers ?? const [];
-    final available = providers.where((p) => p.isAvailable).toList();
-
-    if (project?.defaultModelSelection != null &&
-        project!.defaultModelSelection!.model.isNotEmpty) {
-      final def = project.defaultModelSelection!;
-      final matchesAvailable = available.any(
-        (p) =>
-            p.instanceId == def.instanceId &&
-            p.models.any((m) => m.slug == def.model),
-      );
-      if (matchesAvailable || available.isEmpty) {
-        _modelSelection = def;
-        return;
-      }
-    }
-    if (available.isNotEmpty) {
-      final inst = available.first;
-      final defModel = inst.models.firstWhere(
-        (m) => m.isDefault,
-        orElse: () => inst.models.first,
-      );
-      _modelSelection = ModelConfigInfo(
-        instanceId: inst.instanceId,
-        model: defModel.slug,
-      );
-    }
+  void _restoreDraftText() {
+    _textController.text = widget.connection.draftFor(_draftKey).text;
   }
 
   Future<void> _refreshCatalog() async {
+    final connection = widget.connection;
+    final generation = connection.generation;
     setState(() {
       _refreshingCatalog = true;
       _error = null;
     });
     try {
-      await widget.connection.refreshProviders();
-      if (mounted) {
-        setState(() {
-          _refreshingCatalog = false;
-          _syncDefaults();
-        });
+      await connection.syncProviderCatalog();
+    } catch (_) {
+      if (mounted && generation == connection.generation) {
+        setState(() => _error = '模型目录同步失败，已保留上次数据');
       }
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _refreshingCatalog = false;
-          _error = error.toString();
-        });
-      }
+    } finally {
+      if (mounted) setState(() => _refreshingCatalog = false);
     }
   }
 
-  Future<void> _launch() async {
+  Future<void> _launch(ModelConfigInfo? model) async {
     final pid = _projectId;
-    final model = _modelSelection;
     if (pid == null) {
       setState(() => _error = '请先选择一个已有项目');
       return;
     }
     if (model == null || model.model.isEmpty) {
-      setState(() => _error = '当前环境无可用模型，请刷新目录或回电脑端配置 Provider');
+      setState(() => _error = '请先选择可用模型');
       return;
     }
     setState(() {
@@ -508,26 +468,42 @@ class _NewTaskPageState extends State<NewTaskPage> {
         conn,
         conn.workspace.directory,
         conn.workspace.config,
+        conn.preferences,
       ]),
       builder: (context, _) {
         final shell = conn.workspace.directory.value;
         final projects = shell?.projects.values.toList() ?? const <Project>[];
-        final providers =
-            conn.workspace.config.value?.providers ??
-            const <ProviderCatalogInfo>[];
-        final availableProviders = providers
-            .where((p) => p.isAvailable)
-            .toList();
+        final catalog = conn.modelCatalog;
+        final attachmentStyle = OutlinedButton.styleFrom(
+          minimumSize: const Size(48, 50),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          textStyle: pickerTextStyle,
+        );
+        final providers = catalog.availableProviders('approval-required');
         final draft = conn.draftFor(_draftKey);
+        final model =
+            draft.modelSelection ??
+            catalog.newThreadDefault(
+              providers,
+              shell?.projects[_projectId]?.defaultModelSelection,
+            );
+        final activeProvider = providers
+            .where((provider) => provider.instanceId == model?.instanceId)
+            .firstOrNull;
+        final activeCatalogModel = model == null
+            ? null
+            : activeProvider?.findModel(model.model);
+        final waitingForCatalog = catalog.config?.providers.isEmpty ?? true;
+        final canLaunch =
+            model != null &&
+            (activeCatalogModel != null || waitingForCatalog) &&
+            conn.canOperate &&
+            !_launching;
 
-        ProviderCatalogInfo? activeProvider;
-        ProviderModelCatalog? activeCatalogModel;
-        if (_modelSelection != null) {
-          activeProvider = availableProviders
-              .where((p) => p.instanceId == _modelSelection!.instanceId)
-              .firstOrNull;
-          activeCatalogModel = activeProvider?.findModel(
-            _modelSelection!.model,
+        void selectModel(ModelConfigInfo selection) {
+          conn.updateDraft(
+            _draftKey,
+            (draft) => draft.copyWith(modelSelection: selection),
           );
         }
 
@@ -535,18 +511,11 @@ class _NewTaskPageState extends State<NewTaskPage> {
           appBar: AppBar(
             title: const Text('新建会话'),
             actions: [
-              IconButton(
-                tooltip: '刷新模型目录',
-                onPressed: _refreshingCatalog ? null : _refreshCatalog,
-                icon: _refreshingCatalog
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator.adaptive(
-                          strokeWidth: 2,
-                        ),
-                      )
-                    : const Icon(Icons.refresh_rounded),
+              TextButton(
+                onPressed: _refreshingCatalog || !conn.ready
+                    ? null
+                    : _refreshCatalog,
+                child: Text(_refreshingCatalog ? '同步中…' : '同步模型目录'),
               ),
             ],
           ),
@@ -559,15 +528,12 @@ class _NewTaskPageState extends State<NewTaskPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        '所属项目',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
+                      const IcePopoverHeader(title: '所属项目'),
                       DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        style: pickerTextStyle.copyWith(
+                          color: colors.onSurface,
+                        ),
                         initialValue: projects.any((p) => p.id == _projectId)
                             ? _projectId
                             : null,
@@ -581,109 +547,44 @@ class _NewTaskPageState extends State<NewTaskPage> {
                         ),
                         items: [
                           for (final p in projects)
-                            DropdownMenuItem(value: p.id, child: Text(p.title)),
+                            DropdownMenuItem(
+                              value: p.id,
+                              child: Text(
+                                p.title,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                         ],
                         onChanged: _launching
                             ? null
                             : (next) {
                                 setState(() {
                                   _projectId = next;
-                                  _syncDefaults();
+                                  _restoreDraftText();
                                 });
                               },
                       ),
                       const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          const Text(
-                            '模型与实例',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          Text(
-                            '权限：需审批 (approval-required)',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      if (availableProviders.isEmpty)
-                        Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: colors.surfaceContainer,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.info_outline_rounded,
-                                color: colors.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 10),
-                              const Expanded(
-                                child: Text(
-                                  '服务器尚未返回已就绪的模型目录。请点击右上角刷新，或在电脑端检查 Provider 登录状态。',
-                                  style: TextStyle(fontSize: 13),
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else
+                      const IcePopoverHeader(title: '模型与推理设置'),
+                      if (model != null)
                         ModelPicker(
-                          providers: availableProviders,
-                          selection: _modelSelection,
-                          onChanged: _launching
+                          connection: conn,
+                          provider: activeProvider,
+                          selection: model,
+                          onChanged: _launching || providers.isEmpty
                               ? null
-                              : (next) {
-                                  setState(() => _modelSelection = next);
-                                  conn.updateDraft(
-                                    _draftKey,
-                                    (c) => c.copyWith(modelSelection: next),
-                                  );
-                                },
-                        ),
-
-                      // M2: Dynamic model optionDescriptors (reasoningEffort / serviceTier / fastMode)
-                      if (activeCatalogModel != null &&
-                          activeCatalogModel.optionDescriptors.isNotEmpty) ...[
-                        const SizedBox(height: 16),
-                        for (final desc
-                            in activeCatalogModel.optionDescriptors) ...[
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: ModelOptionControl(
-                              descriptor: desc,
-                              selection: _modelSelection!,
-                              onChanged: (updated) {
-                                setState(() => _modelSelection = updated);
-                                conn.updateDraft(
-                                  _draftKey,
-                                  (c) => c.copyWith(modelSelection: updated),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ],
-
+                              : selectModel,
+                        )
+                      else if (providers.isEmpty)
+                        const Text('主机暂无可用模型')
+                      else
+                        const Text('所有模型均已隐藏，请在 Provider 设置中恢复'),
                       const SizedBox(height: 16),
-                      const Text(
-                        '首条指令',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
+                      const IcePopoverHeader(title: '首条指令'),
                       TextField(
+                        style: pickerTextStyle.copyWith(
+                          fontWeight: FontWeight.w400,
+                        ),
                         key: const ValueKey('new-task-input'),
                         controller: _textController,
                         enabled: !_launching,
@@ -691,13 +592,10 @@ class _NewTaskPageState extends State<NewTaskPage> {
                         maxLines: 10,
                         onChanged: (value) => conn.updateDraft(
                           _draftKey,
-                          (c) => c.copyWith(
-                            text: value,
-                            modelSelection: _modelSelection,
-                          ),
+                          (c) => c.copyWith(text: value, modelSelection: model),
                         ),
                         decoration: InputDecoration(
-                          hintText: '交代任务目标（草稿会自动加密保存在本机）…',
+                          hintText: '交代任务目标…',
                           filled: true,
                           fillColor: colors.surfaceContainer,
                           border: OutlineInputBorder(
@@ -719,46 +617,38 @@ class _NewTaskPageState extends State<NewTaskPage> {
                         Text(_error!, style: TextStyle(color: colors.error)),
                       ],
                       const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: _launching
-                                ? null
-                                : () => pickAttachmentsForDraft(
-                                    context: context,
-                                    connection: conn,
-                                    draftKey: _draftKey,
-                                    imagesOnly: true,
-                                  ),
-                            icon: const Icon(Icons.image_outlined, size: 18),
-                            label: const Text('图片'),
-                          ),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            onPressed: _launching
-                                ? null
-                                : () => pickAttachmentsForDraft(
-                                    context: context,
-                                    connection: conn,
-                                    draftKey: _draftKey,
-                                    imagesOnly: false,
-                                  ),
-                            icon: const Icon(
-                              Icons.attach_file_rounded,
-                              size: 18,
+                      SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: [
+                            OutlinedButton.icon(
+                              style: attachmentStyle,
+                              onPressed: _launching || !conn.canOperate
+                                  ? null
+                                  : () => pickAttachmentsForDraft(
+                                      context: context,
+                                      connection: conn,
+                                      draftKey: _draftKey,
+                                    ),
+                              icon: const Icon(
+                                Icons.attach_file_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('添加附件'),
                             ),
-                            label: const Text('文件'),
-                          ),
-                          const Spacer(),
-                          FilledButton.icon(
-                            key: const ValueKey('launch-thread-btn'),
-                            onPressed: _launching || !conn.canOperate
-                                ? null
-                                : _launch,
-                            icon: const Icon(Icons.send_rounded, size: 18),
-                            label: Text(_launching ? '正在启动…' : '创建并发送'),
-                          ),
-                        ],
+                            FilledButton.icon(
+                              key: const ValueKey('launch-thread-btn'),
+                              onPressed: canLaunch
+                                  ? () => _launch(model)
+                                  : null,
+                              icon: const Icon(Icons.send_rounded, size: 18),
+                              label: Text(_launching ? '正在启动…' : '创建并发送'),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -775,59 +665,78 @@ class _NewTaskPageState extends State<NewTaskPage> {
 class ModelPicker extends StatelessWidget {
   const ModelPicker({
     super.key,
-    required this.providers,
+    required this.connection,
+    required this.provider,
     required this.selection,
     required this.onChanged,
+    this.runtimeMode = 'approval-required',
   });
 
-  final List<ProviderCatalogInfo> providers;
-  final ModelConfigInfo? selection;
+  final Connection connection;
+  final ProviderCatalogInfo? provider;
+  final ModelConfigInfo selection;
   final ValueChanged<ModelConfigInfo>? onChanged;
+  final String runtimeMode;
 
   @override
   Widget build(BuildContext context) {
-    final current = selection;
-    final available =
-        current != null &&
-        providers.any(
-          (provider) =>
-              provider.instanceId == current.instanceId &&
-              provider.findModel(current.model) != null,
-        );
-    return DropdownButtonFormField<(String, String)>(
-      initialValue: available ? (current.instanceId, current.model) : null,
-      hint: current == null ? null : Text(current.model),
-      isExpanded: true,
-      decoration: InputDecoration(
-        filled: true,
-        fillColor: Theme.of(context).colorScheme.surfaceContainer,
-        border: OutlineInputBorder(
-          borderSide: BorderSide.none,
-          borderRadius: BorderRadius.circular(12),
+    final current = provider?.findModel(selection.model);
+    final label = current?.name.isNotEmpty == true
+        ? current!.name
+        : selection.model;
+    final instance = provider?.displayName ?? selection.instanceId;
+    final change = onChanged;
+    final shell = IceShellColors.of(context);
+    return IcePickerGroup(
+      children: [
+        ListTile(
+          leading: ProviderBrandGlyph(
+            provider: provider?.driver ?? selection.instanceId,
+            size: 20,
+          ),
+          title: Text(instance.isEmpty ? label : '$instance · $label'),
+          trailing: change == null
+              ? null
+              : const Icon(Icons.chevron_right_rounded, size: 20),
+          onTap: change == null
+              ? null
+              : () async {
+                  final next = await showModelCatalog(
+                    context,
+                    connection: connection,
+                    runtimeMode: runtimeMode,
+                    selection: selection,
+                  );
+                  if (context.mounted && next != null) change(next);
+                },
         ),
-      ),
-      items: [
-        for (final provider in providers)
-          for (final model in provider.models)
-            DropdownMenuItem(
-              value: (provider.instanceId, model.slug),
-              child: Text(
-                '${provider.displayName} · ${model.name}',
-                overflow: TextOverflow.ellipsis,
-              ),
+        if (change != null && current != null)
+          for (final descriptor in current.optionDescriptors)
+            ModelOptionControl(
+              descriptor: descriptor,
+              selection: selection,
+              onChanged: change,
             ),
+        if (runtimeMode.isNotEmpty)
+          ListTile(
+            leading: const Icon(Icons.shield_outlined, size: 20),
+            title: Text(IceStrings.of(context).isEn ? 'Permissions' : '执行权限'),
+            trailing: Text(
+              _permissionLabel(IceStrings.of(context).isEn),
+              style: pickerTextStyle.copyWith(color: shell.muted),
+            ),
+          ),
       ],
-      onChanged: onChanged == null
-          ? null
-          : (value) {
-              if (value == null) return;
-              if (value == (current?.instanceId, current?.model)) return;
-              onChanged!(
-                ModelConfigInfo(instanceId: value.$1, model: value.$2),
-              );
-            },
     );
   }
+
+  String _permissionLabel(bool en) => switch (runtimeMode) {
+    'approval-required' => en ? 'Ask first' : '需审批',
+    'auto-accept-edits' => en ? 'Accept edits' : '自动接受编辑',
+    'auto' => en ? 'Auto' : '自动',
+    'full-access' => en ? 'Full access' : '完全授权',
+    _ => runtimeMode,
+  };
 }
 
 class ModelOptionControl extends StatelessWidget {
@@ -844,45 +753,97 @@ class ModelOptionControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final en = IceStrings.of(context).isEn;
+    final shell = IceShellColors.of(context);
     final currentOpt = selection.options
         .where((o) => o.id == descriptor.id)
         .firstOrNull;
-    final currentVal = currentOpt?.value ?? descriptor.currentValue;
-
-    if (descriptor.type == 'boolean') {
+    final currentVal = currentOpt?.value ?? descriptor.defaultValue;
+    final fastValue = descriptor.fastValue;
+    final fastSwitch =
+        fastValue != null &&
+        (descriptor.type == 'boolean' || descriptor.options.length == 2);
+    if (descriptor.type == 'boolean' || fastSwitch) {
       return SwitchListTile.adaptive(
-        contentPadding: EdgeInsets.zero,
-        title: Text(descriptor.label, style: const TextStyle(fontSize: 14)),
-        value: currentVal == true,
-        onChanged: (next) =>
-            onChanged(selection.withOption(descriptor.id, next)),
+        secondary: Icon(
+          fastSwitch ? Icons.bolt_rounded : Icons.tune_rounded,
+          size: 20,
+        ),
+        title: Text(
+          fastSwitch ? (en ? 'Fast mode' : 'Fast 模式') : descriptor.label,
+        ),
+        value: fastSwitch ? currentVal == fastValue : currentVal == true,
+        onChanged: (enabled) {
+          final value = fastSwitch
+              ? (enabled ? fastValue : descriptor.standardValue)
+              : enabled;
+          onChanged(selection.withOption(descriptor.id, value));
+        },
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          descriptor.label,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            for (final choice in descriptor.options)
-              ChoiceChip(
-                label: Text(choice.label),
-                selected:
-                    currentVal?.toString() == choice.id ||
-                    (currentVal == null && choice.isDefault),
-                onSelected: (_) =>
-                    onChanged(selection.withOption(descriptor.id, choice.id)),
-              ),
-          ],
-        ),
-      ],
+    final reasoning =
+        descriptor.id == 'reasoningEffort' ||
+        descriptor.id == 'reasoning_effort';
+    final title = reasoning ? (en ? 'Reasoning' : '推理强度') : descriptor.label;
+    final current = descriptor.options
+        .where((item) => item.id == currentVal)
+        .firstOrNull;
+    final value =
+        current?.label ?? currentVal?.toString() ?? (en ? 'Default' : '默认');
+    return ListTile(
+      leading: Icon(
+        reasoning ? Icons.psychology_outlined : Icons.tune_rounded,
+        size: 20,
+      ),
+      title: Row(
+        children: [
+          Expanded(child: Text(title)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: pickerTextStyle.copyWith(color: shell.muted),
+            ),
+          ),
+        ],
+      ),
+      trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+      onTap: descriptor.options.isEmpty
+          ? null
+          : () async {
+              final choice = await showIceActionSheet<String>(
+                context: context,
+                builder: (context) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IcePopoverHeader(title: title),
+                    IcePickerGroup(
+                      children: [
+                        for (final choice in descriptor.options)
+                          ListTile(
+                            title: Text(choice.label),
+                            selected: choice.id == currentVal,
+                            trailing: choice.id == currentVal
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    size: 20,
+                                    color: shell.primaryAccent,
+                                  )
+                                : null,
+                            onTap: () => Navigator.pop(context, choice.id),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+              if (!context.mounted || choice == null || choice == currentVal) {
+                return;
+              }
+              onChanged(selection.withOption(descriptor.id, choice));
+            },
     );
   }
 }

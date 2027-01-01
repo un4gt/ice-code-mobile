@@ -674,57 +674,64 @@ class _WorkspaceNavigationRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final shell = IceShellColors.of(context);
     final s = IceStrings.of(context);
+    final rail = Column(
+      children: [
+        // Brand mark
+        ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Image.asset('assets/ice.png', width: 32, height: 32),
+        ),
+        const SizedBox(height: 14),
+        if (canCreateThread && onNewThread != null) ...[
+          Tooltip(
+            message: s.newThread,
+            child: Material(
+              key: const ValueKey('new-thread-fab'),
+              color: shell.primaryAccent,
+              borderRadius: BorderRadius.circular(15),
+              elevation: 1.5,
+              shadowColor: shell.primaryAccent.withValues(alpha: 0.35),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(15),
+                onTap: onNewThread,
+                child: const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Center(child: _ComposeSquareIcon(size: 21)),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+        ],
+        for (final tab in WorkspaceTab.values) ...[
+          _TabDestinationItem(
+            key: ValueKey('nav-tab-${tab.name}'),
+            tab: tab,
+            selected: selectedTab == tab,
+            rail: true,
+            onTap: () => onSelectTab(tab),
+          ),
+          const SizedBox(height: 8),
+        ],
+        const Spacer(),
+        if (footer != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: footer!,
+          ),
+      ],
+    );
     return Container(
       key: const ValueKey('workspace-navigation-rail'),
       width: width,
       color: shell.frame,
       padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Column(
-        children: [
-          // Brand mark
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Image.asset('assets/ice.png', width: 32, height: 32),
-          ),
-          const SizedBox(height: 14),
-          if (canCreateThread && onNewThread != null) ...[
-            Tooltip(
-              message: s.newThread,
-              child: Material(
-                key: const ValueKey('new-thread-fab'),
-                color: shell.primaryAccent,
-                borderRadius: BorderRadius.circular(15),
-                elevation: 1.5,
-                shadowColor: shell.primaryAccent.withValues(alpha: 0.35),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(15),
-                  onTap: onNewThread,
-                  child: const SizedBox(
-                    width: 48,
-                    height: 48,
-                    child: Center(child: _ComposeSquareIcon(size: 21)),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-          ],
-          for (final tab in WorkspaceTab.values) ...[
-            _TabDestinationItem(
-              key: ValueKey('nav-tab-${tab.name}'),
-              tab: tab,
-              selected: selectedTab == tab,
-              rail: true,
-              onTap: () => onSelectTab(tab),
-            ),
-            const SizedBox(height: 8),
-          ],
-          const Spacer(),
-          if (footer != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: footer!,
-            ),
+      child: CustomScrollView(
+        primary: false,
+        slivers: [
+          // Pin the footer on tall screens and let the rail scroll above the keyboard.
+          SliverFillRemaining(hasScrollBody: false, child: rail),
         ],
       ),
     );

@@ -81,8 +81,7 @@ class ModelConfigInfo {
     for (final opt in options) {
       if (opt.id == 'fastMode' && opt.value == true) return true;
       if (opt.id == 'serviceTier' &&
-          opt.value is String &&
-          opt.value != 'default') {
+          (opt.value == 'fast' || opt.value == 'priority')) {
         return true;
       }
     }
@@ -100,9 +99,11 @@ class ModelConfigInfo {
   );
 
   ModelConfigInfo withOption(String id, Object? value) {
+    const speedKeys = {'fastMode', 'serviceTier'};
+    final replacedKeys = speedKeys.contains(id) ? speedKeys : {id};
     final next = [
       for (final item in options)
-        if (item.id != id) item,
+        if (!replacedKeys.contains(item.id)) item,
       if (value != null) ModelOptionValue(id: id, value: value),
     ];
     return copyWith(options: next);
@@ -158,6 +159,26 @@ class ModelOptionDescriptor {
   final List<OptionChoice> options;
   final Object? currentValue;
 
+  Object? get defaultValue =>
+      currentValue ??
+      options.where((choice) => choice.isDefault).firstOrNull?.id;
+
+  // Keep the wire value advertised by this model. A service tier can also
+  // describe unrelated options, so only expose the switch for a known pair.
+  Object? get fastValue {
+    if (id == 'fastMode' && type == 'boolean') return true;
+    if (id != 'serviceTier' || type != 'select') return null;
+    final tiers = options.map((choice) => choice.id).toSet();
+    if (!tiers.contains('default')) return null;
+    if (defaultValue == 'fast' && tiers.contains('fast')) return 'fast';
+    if (tiers.contains('priority')) return 'priority';
+    return tiers.contains('fast') ? 'fast' : null;
+  }
+
+  Object get standardValue => id == 'fastMode' ? false : 'default';
+
+  bool get defaultsToFast => fastValue != null && defaultValue == fastValue;
+
   factory ModelOptionDescriptor.fromJson(Json json) => ModelOptionDescriptor(
     id: json['id']?.toString() ?? '',
     type: json['type']?.toString() ?? 'select',
@@ -184,6 +205,9 @@ class ProviderModelCatalog {
   final bool isDefault;
   final bool isCustom;
   final List<ModelOptionDescriptor> optionDescriptors;
+
+  ModelOptionDescriptor? get speedOption =>
+      optionDescriptors.where((option) => option.fastValue != null).firstOrNull;
 
   factory ProviderModelCatalog.fromJson(Json json) {
     final caps = json['capabilities'];
@@ -221,7 +245,7 @@ class UsageWindowInfo {
   factory UsageWindowInfo.fromJson(Json json) => UsageWindowInfo(
     id: json['id']?.toString() ?? '',
     label: json['label']?.toString() ?? '',
-    usedPercent: (json['usedPercent'] as num?)?.toDouble() ?? 0,
+    usedPercent: (json['usedPercent'] as num).toDouble(),
     resetsAt: json['resetsAt'] as String?,
     description: json['description'] as String?,
   );
@@ -239,6 +263,7 @@ class ProviderCatalogInfo {
     required this.supportedRuntimeModes,
     required this.models,
     this.unavailableReason,
+    this.usageCheckedAt,
     this.usageWindows = const [],
   });
 
@@ -252,6 +277,7 @@ class ProviderCatalogInfo {
   final List<String> supportedRuntimeModes;
   final List<ProviderModelCatalog> models;
   final String? unavailableReason;
+  final DateTime? usageCheckedAt;
   final List<UsageWindowInfo> usageWindows;
 
   bool get isAvailable =>
@@ -296,9 +322,10 @@ class ProviderCatalogInfo {
       ],
       unavailableReason:
           (json['unavailableReason'] ?? json['message']) as String?,
+      usageCheckedAt: limits is Json ? parseInstant(limits['checkedAt']) : null,
       usageWindows: [
         for (final w in windows)
-          if (w is Json) UsageWindowInfo.fromJson(w),
+          if (w is Json && w['usedPercent'] is num) UsageWindowInfo.fromJson(w),
       ],
     );
   }
@@ -456,7 +483,7 @@ class ProviderFailureInfo {
     };
     final action = switch (code) {
       'model_options_unavailable' ||
-      'model_not_offered' => '当前模型不在可用列表中，请刷新模型目录或切换模型',
+      'model_not_offered' => '当前模型不在可用列表中，请同步模型目录或切换模型',
       'reasoning_options_unavailable' ||
       'reasoning_not_offered' => '所选推理强度不受支持，请改用默认推理档位',
       'setting_not_applied' => '模型配置未能生效，请检查模型参数',

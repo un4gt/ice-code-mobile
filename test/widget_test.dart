@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ice_code_mobile/connection/connection.dart';
 import 'package:ice_code_mobile/connection/vault.dart';
@@ -20,6 +21,49 @@ class _EmptyVault extends Vault {
 }
 
 void main() {
+  testWidgets('Android 重复隐藏事件只算一次，原生休眠时长触发五分钟回收', (tester) async {
+    const clock = MethodChannel('dev.icecode.mobile/lifecycle');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var calls = 0;
+    messenger.setMockMethodCallHandler(clock, (call) async {
+      expect(call.method, 'consumeBackgroundDuration');
+      calls++;
+      return 300000;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(clock, null));
+    final conn = Connection(_EmptyVault());
+    await tester.pumpWidget(IceApp(connection: conn));
+    await tester.pumpAndSettle();
+    conn.workspace.applyShell(Shell(shellFixture('Windows', 2)['snapshot']));
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    lifecycle(AppLifecycleState.inactive);
+    expect(conn.inBackground, isFalse);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.paused);
+    expect(conn.inBackground, isTrue);
+    expect(conn.workspace.directory.value, isNotNull);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(conn.inBackground, isFalse);
+    expect(conn.workspace.directory.value, isNull);
+    expect(
+      conn.diagnostics.records.where(
+        (r) => r.operation == 'lifecycle.background',
+      ),
+      hasLength(1),
+    );
+    expect(
+      conn.diagnostics.records
+          .singleWhere((r) => r.operation == 'lifecycle.resume')
+          .elapsedMs,
+      300000,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('配对显式确认，取消不兑换，令牌不显示在确认框', (tester) async {
     await tester.pumpWidget(IceApp(connection: Connection(_EmptyVault())));
     await tester.pumpAndSettle();
@@ -81,6 +125,16 @@ void main() {
         .widget<ListView>(find.byType(ListView))
         .controller!
         .offset;
+    final transcript = connection.workspace.detail.value!;
+    connection.workspace.clear();
+    await tester.pump();
+    connection.workspace.applyDetail(transcript);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ListView>(find.byType(ListView)).controller!.offset,
+      closeTo(offset, 1),
+      reason: '同一个聊天页面回收快照后重新同步，仍应回到之前的阅读位置',
+    );
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(
       MaterialApp(

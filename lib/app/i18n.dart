@@ -64,7 +64,6 @@ class IceStrings {
   // ---------------------------------------------------------------------------
   // Chats Header, Filter & Environment Switcher
   // ---------------------------------------------------------------------------
-  String get connectFallback => isEn ? 'Connect' : '连接';
   String get searchThreadsTooltip => isEn ? 'Search threads' : '搜索会话';
   String get searchThreadsHint =>
       isEn ? 'Search thread title or messages…' : '搜索会话标题或历史消息…';

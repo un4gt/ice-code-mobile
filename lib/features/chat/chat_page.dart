@@ -8,6 +8,7 @@ import '../../app/i18n.dart';
 import '../../app/theme.dart';
 import '../../connection/connection.dart';
 import '../../data/local_store.dart';
+import '../../data/workspace.dart' show ReadingAnchor;
 import '../../protocol/snapshots.dart';
 import '../../widgets/markdown_body.dart';
 import '../../widgets/slice.dart';
@@ -109,7 +110,7 @@ class _ChatPageState extends State<ChatPage> {
     return null;
   }
 
-  void _restoreSemanticAnchorOrJump() {
+  void _restoreSemanticAnchorOrJump({ReadingAnchor? beforeReload}) {
     if (!mounted || !_scroll.hasClients) return;
     final jumpMsg = widget.connection.jumpToMessageId;
     if (jumpMsg != null) {
@@ -133,7 +134,8 @@ class _ChatPageState extends State<ChatPage> {
         }
       }
     }
-    final saved = widget.connection.workspace.anchor(widget.threadId);
+    final saved =
+        beforeReload ?? widget.connection.workspace.anchor(widget.threadId);
     if (saved?.itemKey != null) {
       final keyBox = _visible[saved!.itemKey!]?.currentContext
           ?.findRenderObject();
@@ -374,6 +376,7 @@ class _ChatPageState extends State<ChatPage> {
 
   void _changed() {
     final snapshot = source.value;
+    final reloaded = _layout == null && snapshot?.threadId == widget.threadId;
     _anchor();
     final previous = _latestRow;
     if (identical(_layout, snapshot?.layoutIdentity)) {
@@ -382,12 +385,33 @@ class _ChatPageState extends State<ChatPage> {
     } else {
       setState(_rebuildFeed);
     }
-    if (_showLatest.value && _latestRow != null && _latestRow != previous) {
+    if (!reloaded &&
+        _showLatest.value &&
+        _latestRow != null &&
+        _latestRow != previous) {
       _unseen.value = true;
     }
     if (widget.connection.jumpToMessageId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _restoreSemanticAnchorOrJump();
+      });
+    } else if (reloaded) {
+      // The route survived eviction but the ListView now has a new position.
+      // Restore only within the returned window, without paging in history.
+      final saved = widget.connection.workspace.anchor(widget.threadId);
+      if (saved == null || saved.offset <= 0) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !_scroll.hasClients ||
+            source.value?.threadId != widget.threadId) {
+          return;
+        }
+        _scroll.jumpTo(
+          saved.offset.clamp(0.0, _scroll.position.maxScrollExtent),
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _restoreSemanticAnchorOrJump(beforeReload: saved);
+        });
       });
     }
   }
@@ -530,7 +554,7 @@ class _ChatPageState extends State<ChatPage> {
             return Center(
               child: TextButton.icon(
                 key: const ValueKey('load-earlier-history'),
-                onPressed: connection.ready && !connection.loadingHistory
+                onPressed: connection.threadReady && !connection.loadingHistory
                     ? connection.loadEarlierHistory
                     : null,
                 icon: connection.loadingHistory
@@ -632,7 +656,6 @@ class _ChatPageState extends State<ChatPage> {
         connection.workspace.config,
       ]),
       builder: (context, _) {
-        final env = connection.environments?.selectedDisplayLabel ?? '';
         final detail = source.value;
         if (detail != null && detail.threadId != widget.threadId) {
           return const SizedBox.shrink();
@@ -668,6 +691,8 @@ class _ChatPageState extends State<ChatPage> {
 
         final shell = IceShellColors.of(context);
         return Scaffold(
+          // The keyboard belongs to the active route, e.g. model search.
+          resizeToAvoidBottomInset: ModalRoute.isCurrentOf(context),
           backgroundColor: widget.embedded ? shell.sheet : shell.frame,
           appBar: widget.hideAppBar
               ? null
@@ -692,7 +717,6 @@ class _ChatPageState extends State<ChatPage> {
                       final (thread, project) = selection;
                       final displayTitle = thread?.title ?? detail?.title ?? '';
                       final subLine = [
-                        if (env.isNotEmpty) env,
                         if (project != null && project.isNotEmpty) project,
                         if (thread != null) statusLabel(thread),
                       ].join('  ·  ');
@@ -895,7 +919,9 @@ class _ChatPageState extends State<ChatPage> {
                             connection: connection,
                             detail: detail,
                             threadTitle: threadTitle,
-                            environmentLabel: env,
+                            environmentLabel:
+                                connection.environments?.selectedDisplayLabel ??
+                                '',
                           ),
                         ),
                       ),
@@ -1768,7 +1794,7 @@ class _RunFooter extends StatelessWidget {
               '${activityStatus(run.status)} · ${elapsed.inMinutes} 分 ${elapsed.inSeconds % 60} 秒',
               style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
             ),
-          if (canRetry && connection.canOperate)
+          if (canRetry && connection.canOperateThread)
             ActionChip(
               visualDensity: VisualDensity.compact,
               avatar: const Icon(Icons.replay_rounded, size: 15),

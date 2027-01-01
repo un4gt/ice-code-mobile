@@ -675,9 +675,21 @@ class _HomePageState extends State<HomePage> {
       canCreateThread: connection.canOperate,
       onNewThread: connection.canOperate ? _openNewTaskPage : null,
       topBanner: _buildTopWarningBanner(context, connection),
-      railFooter: _buildRailEnvironmentBadge(context, connection),
+      railFooter: Builder(
+        builder: (anchor) => IconButton(
+          tooltip: IceStrings.of(context).authorizedEnvTitle,
+          onPressed: connection.busy
+              ? null
+              : () => _chooseEnvironment(context, anchorContext: anchor),
+          icon: Icon(
+            Icons.computer_rounded,
+            size: 18,
+            color: IceShellColors.of(context).muted,
+          ),
+        ),
+      ),
       chatsHeaderBuilder: (ctx, layout, collapsed, onToggle) =>
-          _buildChatsHeader(ctx, connection, layout),
+          _buildChatsHeader(ctx, connection),
       chatsListBuilder: (ctx, layout) =>
           _buildChatsDirectoryBody(ctx, connection, layout),
       hasSelectedChat: connection.threadId != null,
@@ -755,54 +767,9 @@ class _HomePageState extends State<HomePage> {
     return null;
   }
 
-  Widget _buildRailEnvironmentBadge(
-    BuildContext context,
-    Connection connection,
-  ) {
+  Widget _buildChatsHeader(BuildContext context, Connection connection) {
     final shell = IceShellColors.of(context);
     final s = IceStrings.of(context);
-    final online = connection.ready;
-    return Builder(
-      builder: (btnCtx) => Tooltip(
-        message:
-            connection.environments?.selectedDisplayLabel ??
-            s.authorizedEnvTitle,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: connection.busy
-              ? null
-              : () => _chooseEnvironment(context, anchorContext: btnCtx),
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: online ? const Color(0xFF16A34A) : shell.muted,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Icon(Icons.computer_rounded, size: 18, color: shell.muted),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildChatsHeader(
-    BuildContext context,
-    Connection connection,
-    WorkspaceLayoutSpec layout,
-  ) {
-    final shell = IceShellColors.of(context);
-    final s = IceStrings.of(context);
-    final envLabel = connection.environments?.selectedDisplayLabel;
     final hasActiveFilter =
         _filter != ThreadInboxFilter.all || _projectFilterId != null;
 
@@ -857,92 +824,52 @@ class _HomePageState extends State<HomePage> {
             padding: EdgeInsets.fromLTRB(tight ? 14 : 18, 0, tight ? 4 : 8, 0),
             child: Row(
               children: [
-                // T3 Wordmark style: Bold brand + regular secondary (compacts to "Ice" when sidebar is dragged narrow)
-                RichText(
-                  text: TextSpan(
-                    style: TextStyle(
-                      fontSize: tight ? 20 : 22,
-                      letterSpacing: -0.6,
-                      color: shell.ink,
-                      fontFamilyFallback: kCjkFontFallback,
-                    ),
-                    children: [
-                      const TextSpan(
-                        text: 'Ice',
-                        style: TextStyle(fontWeight: FontWeight.w800),
+                Builder(
+                  builder: (anchor) => Tooltip(
+                    message: s.authorizedEnvTitle,
+                    child: TextButton.icon(
+                      key: const ValueKey('environments'),
+                      onPressed: connection.busy
+                          ? null
+                          : () => _chooseEnvironment(
+                              context,
+                              anchorContext: anchor,
+                            ),
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                      iconAlignment: IconAlignment.end,
+                      icon: Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 18,
+                        color: shell.muted,
                       ),
-                      if (!tight)
-                        TextSpan(
-                          text: ' Code',
+                      label: RichText(
+                        text: TextSpan(
                           style: TextStyle(
-                            fontWeight: FontWeight.w400,
-                            color: shell.muted,
+                            fontSize: tight ? 20 : 22,
+                            letterSpacing: -0.6,
+                            color: shell.ink,
+                            fontFamilyFallback: kCjkFontFallback,
                           ),
-                        ),
-                    ],
-                  ),
-                ),
-                SizedBox(width: tight ? 8 : 10),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Builder(
-                      builder: (pillCtx) => InkWell(
-                        key: const ValueKey('environments'),
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: connection.busy
-                            ? null
-                            : () => _chooseEnvironment(
-                                context,
-                                anchorContext: pillCtx,
-                              ),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: shell.sheet.withValues(alpha: 0.72),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 7,
-                                height: 7,
-                                decoration: BoxDecoration(
-                                  color: connection.ready
-                                      ? const Color(0xFF16A34A)
-                                      : const Color(0xFFD97706),
-                                  shape: BoxShape.circle,
+                          children: [
+                            const TextSpan(
+                              text: 'Ice',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                            if (!tight)
+                              TextSpan(
+                                text: ' Code',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w400,
+                                  color: shell.muted,
                                 ),
                               ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  envLabel ?? s.connectFallback,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: shell.ink,
-                                  ),
-                                ),
-                              ),
-                              Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                                size: 16,
-                                color: shell.muted,
-                              ),
-                            ],
-                          ),
+                          ],
                         ),
                       ),
                     ),
                   ),
                 ),
+                const Spacer(),
                 IconButton(
                   key: const ValueKey('home-search'),
                   visualDensity: VisualDensity.compact,

@@ -99,7 +99,7 @@ void main() {
       expect(report, isNot(contains('SECRET_USER_ANSWER')));
     });
 
-    test('12 秒宽限期内切回前台不断开 WebSocket；超时后释放；多配对按 lastActiveId 自动恢复', () async {
+    test('120 秒宽限期内切回前台复核同一连接，超时释放，多配对按 lastActiveId 恢复', () async {
       final host = IceServer();
       await host.start();
       addTearDown(host.close);
@@ -120,6 +120,8 @@ void main() {
       conn.scheduleBackgroundPause();
       await Future<void>.delayed(const Duration(milliseconds: 30));
       conn.resume();
+      expect(conn.ready, isFalse);
+      await until(() => conn.threadReady);
       expect(conn.ready, isTrue);
       expect(conn.subscriptions, 3);
       expect(host.connects, firstConnects);

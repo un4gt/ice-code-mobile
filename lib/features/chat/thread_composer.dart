@@ -4,6 +4,8 @@ import '../../app/i18n.dart';
 import '../../app/theme.dart';
 import '../../connection/connection.dart';
 import '../../protocol/snapshots.dart';
+import '../../widgets/ice_filter_popover.dart';
+import '../../widgets/ice_picker.dart';
 import '../attachments/attachment_picker.dart';
 import 'queue_sheet.dart';
 
@@ -146,15 +148,15 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
     final conn = widget.connection;
     final generation = conn.generation;
     final draftKey = widget.draftKey;
-    showModalBottomSheet<void>(
+    FocusScope.of(context).unfocus();
+    showIceActionSheet<void>(
       context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (sheetContext) => ListenableBuilder(
+      builder: (context) => ListenableBuilder(
         listenable: Listenable.merge([
           conn,
           conn.workspace.config,
           conn.workspace.detail,
+          conn.preferences,
         ]),
         builder: (context, _) {
           final latest = conn.workspace.detail.value;
@@ -167,25 +169,20 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
           }
           final draft = conn.draftFor(draftKey);
           final selection = draft.modelSelection ?? latest.modelSelection;
-          final providers = [
-            for (final provider
-                in conn.workspace.config.value?.providers ??
-                    const <ProviderCatalogInfo>[])
-              if (provider.isAvailable &&
-                  (provider.supportedRuntimeModes.isEmpty ||
-                      provider.supportedRuntimeModes.contains(
-                        latest.runtimeMode,
-                      )))
-                provider,
-          ];
-          final model = providers
+          final providers = conn.modelCatalog.availableProviders(
+            latest.runtimeMode,
+          );
+          final provider = providers
               .where((p) => p.instanceId == selection.instanceId)
-              .firstOrNull
-              ?.findModel(selection.model);
+              .firstOrNull;
           final usage = latest.contextUsage;
-          final ratio = usage?.ratio;
+          final en = IceStrings.of(context).isEn;
           void selectModel(ModelConfigInfo? next) {
-            if (!conn.canOperate || generation != conn.generation) return;
+            if (!conn.canOperateThread ||
+                generation != conn.generation ||
+                conn.workspace.detail.value?.threadId != detail.threadId) {
+              return;
+            }
             conn.updateDraft(
               draftKey,
               (draft) => draft.copyWith(
@@ -196,67 +193,77 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
             );
           }
 
-          return SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '模型与推理设置',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    [
-                      latest.providerInstanceId,
-                      latest.modelSelection.model,
-                      ?latest.modelSelection.reasoningEffort,
-                      if (latest.modelSelection.isFast) 'Fast',
-                      latest.runtimeMode,
-                    ].join(' · '),
-                  ),
-                  if (usage != null)
-                    Text(
-                      ratio == null
-                          ? '已用 ${usage.usedTokens} tokens'
-                          : '上下文 ${(ratio * 100).clamp(0, 100).toStringAsFixed(0)}% · ${usage.usedTokens} / ${usage.maxTokens} tokens',
-                    ),
-                  const SizedBox(height: 16),
-                  if (providers.isEmpty)
-                    const Text('暂无其他可用模型，沿用会话当前设置。')
-                  else ...[
-                    ModelPicker(
-                      key: ValueKey((selection.instanceId, selection.model)),
-                      providers: providers,
-                      selection: selection,
-                      onChanged: conn.canOperate ? selectModel : null,
-                    ),
-                    if (model != null && conn.canOperate)
-                      for (final descriptor in model.optionDescriptors)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: ModelOptionControl(
-                            descriptor: descriptor,
-                            selection: selection,
-                            onChanged: selectModel,
-                          ),
-                        ),
-                  ],
-                  if (draft.modelSelection != null)
-                    TextButton(
-                      onPressed: conn.canOperate
-                          ? () => selectModel(null)
-                          : null,
-                      child: const Text('恢复会话模型设置'),
-                    ),
-                ],
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IcePopoverHeader(
+                title: en ? 'Model & reasoning' : '模型与推理设置',
+                actionLabel: draft.modelSelection == null
+                    ? null
+                    : (en ? 'Reset' : '还原'),
+                onAction: conn.canOperateThread ? () => selectModel(null) : null,
               ),
-            ),
+              ModelPicker(
+                key: ValueKey((selection.instanceId, selection.model)),
+                connection: conn,
+                provider: provider,
+                runtimeMode: latest.runtimeMode,
+                selection: selection,
+                onChanged: conn.canOperateThread && providers.isNotEmpty
+                    ? selectModel
+                    : null,
+              ),
+              if (usage != null) _contextUsage(context, usage, en),
+            ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _contextUsage(BuildContext context, ContextUsageInfo usage, bool en) {
+    final shell = IceShellColors.of(context);
+    final ratio = usage.ratio?.clamp(0.0, 1.0);
+    final label = en ? 'Context' : '上下文';
+    final format = MaterialLocalizations.of(context).formatDecimal;
+    final used = format(usage.usedTokens);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DefaultTextStyle.merge(
+            style: TextStyle(
+              color: shell.muted,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+            ),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              children: [
+                Text(
+                  ratio == null ? label : '$label ${(ratio * 100).round()}%',
+                ),
+                Text(
+                  ratio == null
+                      ? '$used tokens'
+                      : '$used / ${format(usage.maxTokens!)} tokens',
+                ),
+              ],
+            ),
+          ),
+          if (ratio != null) ...[
+            const SizedBox(height: 8),
+            LinearProgressIndicator(
+              value: ratio,
+              borderRadius: BorderRadius.circular(4),
+              color: shell.primaryAccent,
+              backgroundColor: shell.subtleBorder,
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -277,42 +284,22 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
   }
 
   Widget _attachmentButton(bool large) {
-    final conn = widget.connection;
-    return PopupMenuButton<String>(
-      tooltip: '添加图片或文件附件',
-      enabled: conn.canOperate && !_sending,
-      padding: EdgeInsets.zero,
-      child: SizedBox.square(
-        dimension: 44,
-        child: Padding(
-          padding: EdgeInsets.only(right: large ? 0 : 4),
-          child: Icon(Icons.add_rounded, size: large ? 26 : 21),
-        ),
+    return SizedBox.square(
+      dimension: 44,
+      child: IconButton(
+        key: const ValueKey('thread-add-attachment'),
+        tooltip: IceStrings.of(context).isEn ? 'Add attachment' : '添加图片或文件附件',
+        padding: EdgeInsets.only(right: large ? 0 : 4),
+        onPressed: widget.connection.canOperateThread && !_sending
+            ? () => pickAttachmentsForDraft(
+                context: context,
+                connection: widget.connection,
+                draftKey: widget.draftKey,
+                threadId: widget.threadId,
+              )
+            : null,
+        icon: Icon(Icons.add_rounded, size: large ? 26 : 21),
       ),
-      onSelected: (choice) => pickAttachmentsForDraft(
-        context: context,
-        connection: conn,
-        draftKey: widget.draftKey,
-        imagesOnly: choice == 'image',
-      ),
-      itemBuilder: (_) => const [
-        PopupMenuItem(
-          value: 'image',
-          child: ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.image_outlined),
-            title: Text('选择图片（≤ 10 MiB）'),
-          ),
-        ),
-        PopupMenuItem(
-          value: 'file',
-          child: ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.attach_file_rounded),
-            title: Text('选择文件（≤ 16 MiB）'),
-          ),
-        ),
-      ],
     );
   }
 
@@ -384,7 +371,7 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
     final draft = conn.draftFor(widget.draftKey);
     final detail = widget.detail;
     final activeRun = detail?.activeRun;
-    if (draft.isEmpty && conn.canOperate && activeRun != null) {
+    if (draft.isEmpty && conn.canOperateThread && activeRun != null) {
       final stopping = conn.isStoppingRun(activeRun);
       return _ComposerAction(
         key: const ValueKey('stop-run-btn'),
@@ -397,7 +384,7 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
       );
     }
     if (draft.isEmpty &&
-        conn.canOperate &&
+        conn.canOperateThread &&
         activeRun == null &&
         detail != null &&
         detail.queueHeld &&
@@ -424,7 +411,7 @@ class _ThreadComposerBarState extends State<ThreadComposerBar> {
       );
     }
     final canSend =
-        conn.canOperate &&
+        conn.canOperateThread &&
         detail != null &&
         !draft.isEmpty &&
         !draft.attachments.any((a) => a.uploading) &&

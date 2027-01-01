@@ -719,6 +719,56 @@ void main() {
     expect(conn.sent, [('auto', null)]);
   });
 
+  testWidgets('附件面板在手机全宽、平板限宽居中，取消后保留草稿及主机上限', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final conn = SurfaceConnection();
+    addTearDown(conn.dispose);
+    conn.workspace.applyConfig(
+      Configuration({
+        'capabilities': {
+          'fileAttachments': {'maxUploadBytes': 8 * 1024 * 1024},
+        },
+      }),
+    );
+    for (final (size, sheetWidth) in const [
+      (Size(360, 800), 360.0),
+      (Size(800, 360), 800.0),
+      (Size(600, 960), 568.0),
+      (Size(960, 600), 568.0),
+      (Size(800, 1280), 640.0),
+      (Size(1280, 800), 640.0),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: iceTheme(Brightness.light),
+          home: ChatPage(connection: conn, threadId: 't0'),
+        ),
+      );
+      final input = find.byKey(const ValueKey('thread-composer-input'));
+      await tester.enterText(input, '保留这条草稿');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('thread-add-attachment')));
+      await tester.pumpAndSettle();
+      final surface = find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Material),
+          )
+          .first;
+      final bounds = tester.getRect(surface);
+      expect(bounds.width, sheetWidth);
+      expect(bounds.center.dx, size.width / 2);
+      expect(bounds.bottom, size.height);
+      expect(find.text('≤ 10 MiB'), findsOneWidget);
+      expect(find.text('≤ 8 MiB'), findsOneWidget);
+      await tester.tapAt(const Offset(8, 8));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, '保留这条草稿');
+    }
+  });
+
   testWidgets('运行中空草稿显示停止，长按可选插入，修改模型参数后只排队', (tester) async {
     final conn = SurfaceConnection(
       driver: 'codex',
@@ -758,9 +808,11 @@ void main() {
     expect(conn.sent, [('steer', null)]);
     await tester.tap(find.byKey(const ValueKey('thread-model-settings')));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Reasoning'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('High'));
     await tester.pumpAndSettle();
-    expect(find.text('恢复会话模型设置'), findsOneWidget);
+    expect(find.text('Reset'), findsOneWidget);
     await tester.tapAt(const Offset(8, 8));
     await tester.pumpAndSettle();
     expect(conn.sent, hasLength(1));

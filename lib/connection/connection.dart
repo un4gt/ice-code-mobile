@@ -7,6 +7,7 @@ import '../data/asset_cache.dart';
 import '../data/cipher.dart';
 import '../data/diagnostics.dart';
 import '../data/local_store.dart';
+import '../data/model_catalog.dart';
 import '../data/preferences.dart';
 import '../data/workspace.dart';
 import '../protocol/gateway.dart';
@@ -32,7 +33,7 @@ IceError _error(Object error) {
   final classified = classifyPlatformNetworkError(error);
   if (classified != null) return classified;
   if (error is TimeoutException) {
-    return const IceError('无法连接，请检查网络及电脑上的分享服务', retry: true);
+    return const IceError('无法连接，请检查网络及电脑上的分享服务', retry: true, code: 'timeout');
   }
   return const IceError('无法读取连接信息，请检查服务器版本');
 }
@@ -43,7 +44,10 @@ class Connection extends ChangeNotifier {
     this.createGateway = HttpGateway.new,
     this.retryDelay,
     this.stableAfter = const Duration(seconds: 30),
-    this.backgroundGrace = const Duration(seconds: 12),
+    this.backgroundGrace = const Duration(seconds: 120),
+    this.maxIdle = const Duration(minutes: 5),
+    this.probeTimeout = const Duration(seconds: 5),
+    this.connectionTimeout = const Duration(seconds: 30),
     LocalStore? localStore,
     AppPreferences? preferences,
     DiagnosticsLog? diagnostics,
@@ -58,6 +62,9 @@ class Connection extends ChangeNotifier {
   final Duration Function(int)? retryDelay;
   final Duration stableAfter;
   final Duration backgroundGrace;
+  final Duration maxIdle;
+  final Duration probeTimeout;
+  final Duration connectionTimeout;
 
   final LocalStore? _injectedStore;
   LocalStore _store = MemoryCipherLocalStore();
@@ -65,6 +72,8 @@ class Connection extends ChangeNotifier {
 
   final Workspace workspace = Workspace();
   final AppPreferences preferences;
+  ModelCatalog get modelCatalog =>
+      ModelCatalog(workspace.config.value, preferences, current?.id);
   final DiagnosticsLog diagnostics;
   final AssetCache assetCache;
 
@@ -88,11 +97,24 @@ class Connection extends ChangeNotifier {
 
   final Set<String> respondingRequestIds = <String>{};
   final Set<String> stoppingRunIds = <String>{};
+  final Set<String> _quotaQueries = {};
 
   Gateway? _gateway;
   Rpc? _rpc;
   Uint8List? _cipherKey;
   Timer? _retry, _expiry, _stable, _backgroundTimer;
+  Timer? _idleTimer, _connectTimer, _resumeTimer;
+  Completer<void>? _cancelAttempt;
+  Stopwatch? _recovery;
+  DateTime? _backgroundSince;
+  int _lifecycle = 0;
+  bool _viewLocked = false;
+  bool _idleEvicted = false;
+  bool _checkingLiveConnection = false;
+  bool _detailSyncing = false;
+  bool _shellSyncing = false;
+  int _privacyRevision = 0;
+  int _imageRevision = 0;
   Timer? _queueRefresh;
   Timer? _runStartTimeout;
   ({String messageId, DateTime since})? _pendingRunStart;
@@ -104,7 +126,11 @@ class Connection extends ChangeNotifier {
   int _failures = 0;
   int _detailDrops = 0;
   int _directoryDrops = 0;
-  bool _background = false;
+  bool get _background => _backgroundSince != null;
+  bool get inBackground => _background;
+  bool get viewLocked => current != null && _viewLocked;
+  int get privacyRevision => _privacyRevision;
+  int get imageRevision => _imageRevision;
   bool _switching = false;
   bool _mutating = false;
   bool _disposed = false;
@@ -112,8 +138,15 @@ class Connection extends ChangeNotifier {
   bool get busy => _switching || _mutating;
   int get subscriptions => _rpc?.subscriptions ?? 0;
   int get attempts => _failures;
-  bool get ready => phase == Phase.ready;
+  bool get ready =>
+      phase == Phase.ready && !_background && !viewLocked && !_shellSyncing;
   bool get canOperate => ready && (grant?.canOperate ?? false);
+  bool get threadReady =>
+      ready &&
+      !_detailSyncing &&
+      threadId != null &&
+      workspace.detail.value?.threadId == threadId;
+  bool get canOperateThread => canOperate && threadReady;
   bool get canReadFiles => ready && (grant?.canReadFiles ?? false);
   bool get canReadDiagnostics =>
       current != null && (grant?.canReadDiagnostics ?? false);
@@ -150,14 +183,76 @@ class Connection extends ChangeNotifier {
 
   bool _active(int generation) => !_disposed && generation == _generation;
 
+  void _record(String operation, String outcome, {int elapsedMs = 0}) {
+    if (_disposed) return;
+    diagnostics.record(
+      generation: _generation,
+      operation: operation,
+      outcome: outcome,
+      elapsedMs: elapsedMs,
+      subscriptions: subscriptions,
+      reconnects: _failures,
+    );
+  }
+
+  String _failureReason(IceError failure) {
+    if (failure.status == 401) return 'unauthorized';
+    if (failure.status == 403) return 'forbidden';
+    if (failure.code == 'timeout' || failure.code == 'heartbeat_timeout') {
+      return 'timeout';
+    }
+    return failure.retry ? 'retryable' : 'failed';
+  }
+
+  Future<T> _stage<T>(String name, Future<T> Function() run) async {
+    final generation = _generation;
+    final watch = Stopwatch()..start();
+    _record(name, 'started');
+    try {
+      final result = await run();
+      if (_active(generation)) {
+        _record(name, 'ok', elapsedMs: watch.elapsedMilliseconds);
+      }
+      return result;
+    } catch (error) {
+      if (_active(generation)) {
+        _record(
+          name,
+          _failureReason(_error(error)),
+          elapsedMs: watch.elapsedMilliseconds,
+        );
+      }
+      rethrow;
+    }
+  }
+
+  void _clearImages() {
+    _imageRevision++;
+    assetCache.clear();
+  }
+
+  void _reportRecovery() {
+    final watch = _recovery;
+    if (watch == null || !ready || (threadId != null && !threadReady)) return;
+    _recovery = null;
+    _record('recovery.completed', 'ok', elapsedMs: watch.elapsedMilliseconds);
+  }
+
   /// Closes transport and invalidates generation. When [preserveWorkspace] is
   /// true (e.g. transient network reconnect within the same environment),
   /// keeps synchronized read-only snapshots visible while freezing writes.
   int _reset({bool preserveWorkspace = false}) {
     _generation++;
+    _cancelAttempt?.complete();
+    _cancelAttempt = null;
+    _connectTimer?.cancel();
+    _resumeTimer?.cancel();
+    _checkingLiveConnection = false;
     _retry?.cancel();
-    _expiry?.cancel();
+    if (!preserveWorkspace) _expiry?.cancel();
     _stable?.cancel();
+    _shellSyncing = false;
+    _detailSyncing = false;
     _subscription = null;
     _clearPendingRun();
     _resetHistory();
@@ -168,9 +263,24 @@ class Connection extends ChangeNotifier {
     _gateway = null;
     respondingRequestIds.clear();
     stoppingRunIds.clear();
-    if (!preserveWorkspace) {
+    _quotaQueries.clear();
+    if (preserveWorkspace) {
+      assetCache.invalidateRequests();
+      drafts.updateAll((_, draft) {
+        if (!draft.attachments.any((file) => file.uploading)) return draft;
+        return draft.copyWith(
+          attachments: [
+            for (final file in draft.attachments)
+              if (file.uploading)
+                file.copyWith(uploading: false, progress: 0)
+              else
+                file,
+          ],
+        );
+      });
+    } else {
       workspace.clear();
-      assetCache.clear();
+      _clearImages();
     }
     return _generation;
   }
@@ -274,6 +384,9 @@ class Connection extends ChangeNotifier {
   }
 
   void _clearSelection() {
+    _recovery = null;
+    if (current != null) _privacyRevision++;
+    _viewLocked = false;
     for (final timer in _draftDebounce.values) {
       timer.cancel();
     }
@@ -282,7 +395,7 @@ class Connection extends ChangeNotifier {
     pendingSends.clear();
     _cipherKey = null;
     workspace.forgetViewState();
-    assetCache.clear();
+    _clearImages();
     current = null;
     grant = null;
     environments = null;
@@ -332,20 +445,27 @@ class Connection extends ChangeNotifier {
         environments?.choices.any((item) => item.id == id) != true) {
       return;
     }
+    final generation = _generation;
     await _flushAllDraftsNow();
+    if (!_active(generation) || _background || busy) return;
     _switching = true;
     warning = null;
-    _clearThread();
+    _forgetProtectedView();
     drafts.clear();
     pendingSends.clear();
-    assetCache.clear();
     _directoryDrops = 0;
     _failures = 0;
     await _connect(target: id);
   }
 
   Future<void> retry() async {
-    if (busy || _background) return;
+    if (busy ||
+        _background ||
+        _checkingLiveConnection ||
+        phase == Phase.connecting ||
+        phase == Phase.syncing) {
+      return;
+    }
     _directoryDrops = 0;
     _failures = 0;
     if (current == null) return start();
@@ -372,13 +492,46 @@ class Connection extends ChangeNotifier {
         markInFlightUncertainOnRecovery: true,
       );
       if (!_active(generation)) return;
-      drafts
-        ..clear()
-        ..addEntries(loadedDrafts.map((d) => MapEntry(d.draftKey, d)));
+      // A draft edited while reconnecting may still be awaiting its debounce.
+      for (final draft in loadedDrafts) {
+        drafts.putIfAbsent(draft.draftKey, () => draft);
+      }
       pendingSends
         ..clear()
         ..addAll(loadedPending);
     } catch (_) {}
+  }
+
+  void _forgetProtectedView() {
+    _privacyRevision++;
+    _clearThread();
+    workspace.clear();
+    workspace.forgetViewState();
+    _clearImages();
+  }
+
+  void _acceptGrant(Grant verified) {
+    final remaining = verified.credential.expiresAt.difference(DateTime.now());
+    if (remaining <= Duration.zero) {
+      throw const IceError('配对已过期', status: 401);
+    }
+    final previous = grant;
+    if (!verified.canRead ||
+        (previous != null &&
+            previous.permissions.any(
+              (p) => !verified.permissions.contains(p),
+            ))) {
+      _forgetProtectedView();
+      _record('auth.permissions', 'changed');
+    }
+    grant = verified;
+    _expiry?.cancel();
+    // A retained workspace may outlive its socket, never its grant.
+    _expiry = Timer(remaining, () {
+      if (!_disposed && identical(grant, verified)) {
+        _expired(verified.credential);
+      }
+    });
   }
 
   Future<void> _connect({
@@ -391,17 +544,58 @@ class Connection extends ChangeNotifier {
     final generation = _reset(
       preserveWorkspace: preserveCurrentView && target == null,
     );
+    // A gateway or storage future can outlive the attempt. Release its caller
+    // as soon as a timeout, background release or newer attempt supersedes it.
+    final cancelled = _cancelAttempt = Completer<void>();
+    await Future.any([
+      _establish(
+        key,
+        generation,
+        previousActiveEnv,
+        target,
+        preserveCurrentView,
+      ),
+      cancelled.future,
+    ]);
+    if (_active(generation)) _cancelAttempt = null;
+  }
+
+  Future<void> _establish(
+    Credential key,
+    int generation,
+    String? previousActiveEnv,
+    String? target,
+    bool preserveCurrentView,
+  ) async {
+    final lifecycle = _lifecycle;
     final gateway = _gateway = createGateway();
+    _record('connection.attempt', 'started');
+    _connectTimer = Timer(connectionTimeout, () {
+      if (!_active(generation)) return;
+      _switching = false;
+      _record(
+        'connection.deadline',
+        'timeout',
+        elapsedMs: connectionTimeout.inMilliseconds,
+      );
+      _failed(const IceError('连接同步超时', retry: true, code: 'timeout'));
+    });
     _set(Phase.connecting);
     var atEntrance = true;
     try {
-      final verified = await gateway.verify(key);
+      final verified = await _stage('auth.verify', () => gateway.verify(key));
       if (!_active(generation)) return;
+      _acceptGrant(verified);
+      if (!verified.canRead) {
+        throw const IceError('此配对没有会话读取权限', status: 403);
+      }
       await _ensureStore();
       if (!_active(generation)) return;
       if (_cipherKey == null) {
         try {
-          _cipherKey = await vault.loadOrCreateCipherKey(key.id);
+          final cipherKey = await vault.loadOrCreateCipherKey(key.id);
+          if (!_active(generation)) return;
+          _cipherKey = cipherKey;
           await vault.saveLastActiveId(key.id);
           await _store.upsertConnection(
             connectionId: key.id,
@@ -411,19 +605,12 @@ class Connection extends ChangeNotifier {
             lastEnvironmentId: key.lastEnvironmentId,
           );
         } catch (_) {
+          if (!_active(generation)) return;
           _cipherKey = PayloadCipher.generateKeyBytes();
           warning ??= '本地加密存储不可用，草稿仅在本次运行保留于内存';
         }
       }
       if (!_active(generation)) return;
-      grant = verified;
-      final until = verified.credential.expiresAt.difference(DateTime.now());
-      if (until <= Duration.zero) {
-        throw const IceError('配对已过期', status: 401);
-      }
-      _expiry = Timer(until, () {
-        if (_active(generation)) _expired(key);
-      });
       if (target != null) {
         try {
           await gateway.select(key, target);
@@ -432,15 +619,17 @@ class Connection extends ChangeNotifier {
         }
         if (!_active(generation)) return;
       }
-      final list = await gateway.environments(key);
+      final list = await _stage(
+        'environment.list',
+        () => gateway.environments(key),
+      );
       if (!_active(generation)) return;
       _switching = false;
       final envChanged =
           previousActiveEnv != null && previousActiveEnv != list.active;
       if (envChanged) {
-        workspace.clear();
-        workspace.forgetViewState();
-        assetCache.clear();
+        if (target == null) _forgetProtectedView();
+        _record('environment.active', 'changed');
         drafts.clear();
         pendingSends.clear();
       }
@@ -452,6 +641,7 @@ class Connection extends ChangeNotifier {
           activeEnvironmentId: list.active,
         );
       } catch (_) {}
+      if (!_active(generation)) return;
       await _hydrateEnvironmentLocalState(key.id, list.active, generation);
       if (!_active(generation)) return;
 
@@ -461,18 +651,24 @@ class Connection extends ChangeNotifier {
       if (_threadEnvironment != null && _threadEnvironment != list.active) {
         _clearThread();
       }
-      if (!verified.canRead) {
-        workspace.clear();
-        throw const IceError('此配对没有会话读取权限');
-      }
       if (!list.selected.online) {
-        workspace.clear();
         throw const IceError('所选环境离线，可切换其他环境', retry: true);
       }
       atEntrance = false;
-      await gateway.describe(key, list.active);
+      await _stage(
+        'environment.verify',
+        () => gateway.describe(key, list.active),
+      );
       if (!_active(generation)) return;
-      final socket = await gateway.connect(key);
+      if (lifecycle == _lifecycle && !_background && _viewLocked) {
+        _viewLocked = false;
+        _record(
+          'cache.workspace',
+          workspace.directory.value == null ? 'miss' : 'hit',
+        );
+        notifyListeners();
+      }
+      final socket = await _stage('ws.handshake', () => gateway.connect(key));
       if (!_active(generation)) {
         await socket.close();
         return;
@@ -482,7 +678,8 @@ class Connection extends ChangeNotifier {
         if (_active(generation)) _failed(error);
       }
 
-      final allowIncrementalResume = preserveCurrentView && target == null;
+      final allowIncrementalResume =
+          preserveCurrentView && target == null && !envChanged;
       final rpc = _rpc = Rpc(
         socket,
         failed,
@@ -499,6 +696,7 @@ class Connection extends ChangeNotifier {
               waiting,
               bufferedUnits,
             }) {
+              if (!_active(generation)) return;
               diagnostics.record(
                 generation: generation,
                 operation: operation,
@@ -517,16 +715,28 @@ class Connection extends ChangeNotifier {
       var configReady = false;
       var shellReady = false;
       void complete() {
-        if (!configReady || !shellReady || ready) return;
+        if (!configReady || !shellReady || !_active(generation)) return;
+        if (phase == Phase.ready && !_shellSyncing) return;
+        _shellSyncing = false;
+        _connectTimer?.cancel();
+        _stable?.cancel();
+        final openDetail =
+            threadId != null && detailError == null && _subscription == null;
+        if (openDetail) _detailSyncing = true;
         _set(Phase.ready);
+        if (!_active(generation)) return;
+        if (_viewLocked && !_background) _checkLiveConnection();
+        _record('connection.ready', 'ok');
         _stable = Timer(stableAfter, () {
+          if (!_active(generation)) return;
           _failures = 0;
           _directoryDrops = 0;
           _detailDrops = 0;
         });
-        if (threadId != null && detailError == null) {
+        if (threadId != null && detailError == null && _subscription == null) {
           _subscribeThread(allowResume: allowIncrementalResume);
         }
+        _reportRecovery();
       }
 
       rpc.subscribe(Topic.config, (event) {
@@ -555,45 +765,46 @@ class Connection extends ChangeNotifier {
       }
 
       void subscribeShell({required bool allowResume}) {
+        shellReady = false;
+        _shellSyncing = true;
         final existingShell = allowResume ? workspace.directory.value : null;
-        final resumeEpoch =
-            existingShell?.epoch ?? workspace.config.value?.workspaceEpoch;
+        final resumeEpoch = existingShell?.epoch;
         final canResume =
             existingShell != null &&
-            (existingShell.epoch != null ||
-                workspace.config.value?.supportsShellDelta == true);
+            resumeEpoch != null &&
+            resumeEpoch.isNotEmpty;
+        _record('shell.baseline', canResume ? 'delta' : 'snapshot');
+        var needsSnapshot = !canResume;
         late final String shellSub;
+        void resync(String reason) {
+          _record('shell.resync', reason);
+          if (needsSnapshot) {
+            throw const IceError('缺少目录快照，请重新连接');
+          }
+          rpc.cancel(shellSub);
+          _shellSubscription = null;
+          subscribeShell(allowResume: false);
+          notifyListeners();
+        }
+
         shellSub = rpc.subscribe(
           Topic.shell,
           (event) {
             if (!_active(generation) || _shellSubscription != shellSub) return;
             if (event is SnapshotRequired) {
-              diagnostics.record(
-                generation: generation,
-                operation: 'shell.resync',
-                outcome: 'snapshot_required',
-                elapsedMs: 0,
-              );
-              rpc.cancel(shellSub);
-              _shellSubscription = null;
-              subscribeShell(allowResume: false);
+              resync('snapshot_required');
               return;
             }
             if (event is Shell) {
-              workspace.applyShell(event);
+              workspace.applyShell(event, replaceBaseline: needsSnapshot);
+              needsSnapshot = false;
               checkActiveThreadStillInDirectory();
             } else if (event is ShellDelta) {
-              final outcome = workspace.applyShellDelta(event);
+              final outcome = needsSnapshot
+                  ? DeltaOutcome.resyncRequired
+                  : workspace.applyShellDelta(event);
               if (outcome == DeltaOutcome.resyncRequired) {
-                diagnostics.record(
-                  generation: generation,
-                  operation: 'shell.resync',
-                  outcome: 'sequence_gap',
-                  elapsedMs: 0,
-                );
-                rpc.cancel(shellSub);
-                _shellSubscription = null;
-                subscribeShell(allowResume: false);
+                resync('sequence_gap');
                 return;
               }
               if (outcome == DeltaOutcome.applied) {
@@ -623,7 +834,7 @@ class Connection extends ChangeNotifier {
         if (atEntrance) {
           _expired(key);
         } else {
-          workspace.clear();
+          _forgetProtectedView();
           try {
             await gateway.verify(key);
           } catch (check) {
@@ -644,11 +855,32 @@ class Connection extends ChangeNotifier {
   }
 
   void _expired(Credential key) {
+    _record('auth.expired', 'expired');
     _switching = false;
     unawaited(remove(key, expired: true));
   }
 
   void _failed(IceError error) {
+    _record('connection.failed', _failureReason(error));
+    if (_background && error.retry) {
+      _record('retry.background_suppressed', 'suppressed');
+      _releaseBackgroundConnection();
+      return;
+    }
+    _markInterruptedSends();
+    if (error.retry &&
+        (_checkingLiveConnection || _resumeTimer?.isActive == true)) {
+      // Android can deliver a frozen socket's close while we are probing it.
+      // The replacement is a normal attempt and uses the regular retry policy.
+      _record('recovery.transport_lost', 'offline');
+      unawaited(_connect(preserveCurrentView: true));
+      return;
+    }
+    _handleConnectionFailure(error);
+  }
+
+  void _markInterruptedSends() {
+    if (pendingSends.isEmpty) return;
     final connId = current?.id;
     final envId = environments?.active;
     final cipherKey = _cipherKey;
@@ -668,6 +900,9 @@ class Connection extends ChangeNotifier {
         ),
       );
     }
+  }
+
+  void _handleConnectionFailure(IceError error) {
     final withDetail = _subscription != null;
     final keepView =
         error.retry &&
@@ -688,8 +923,15 @@ class Connection extends ChangeNotifier {
       return;
     }
     if (!error.retry || _directoryDrops >= 5) {
-      _clearThread();
-      workspace.clear();
+      _forgetProtectedView();
+      if (error.status == 403 ||
+          error.status == 401 ||
+          grant?.canRead == false) {
+        drafts.clear();
+        pendingSends.clear();
+      }
+      _recovery = null;
+      _viewLocked = false;
       _set(Phase.stopped, error.message);
       return;
     }
@@ -697,6 +939,11 @@ class Connection extends ChangeNotifier {
   }
 
   void _schedule(String reason, {bool preserveView = false}) {
+    if (_background) {
+      _record('retry.background_suppressed', 'suppressed');
+      _releaseBackgroundConnection();
+      return;
+    }
     final delay =
         retryDelay?.call(_failures) ??
         Duration(
@@ -704,9 +951,10 @@ class Connection extends ChangeNotifier {
               min(30, 1 << min(_failures, 5)) * 1000 + Random().nextInt(400),
         );
     _failures++;
+    _record('retry.scheduled', 'started', elapsedMs: delay.inMilliseconds);
     final generation = _generation;
     _retry = Timer(delay, () {
-      if (_active(generation)) {
+      if (_active(generation) && !_background) {
         unawaited(_connect(preserveCurrentView: preserveView));
       }
     });
@@ -751,8 +999,11 @@ class Connection extends ChangeNotifier {
     historyError = null;
   }
 
-  bool _applyDetailSnapshot(Transcript snapshot) {
-    workspace.applyDetail(snapshot);
+  bool _applyDetailSnapshot(
+    Transcript snapshot, {
+    bool replaceBaseline = false,
+  }) {
+    workspace.applyDetail(snapshot, replaceBaseline: replaceBaseline);
     if (!identical(workspace.detail.value, snapshot)) return false;
     _resetHistory();
     return true;
@@ -778,7 +1029,7 @@ class Connection extends ChangeNotifier {
   Future<void> loadEarlierHistory() async {
     final rpc = _rpc;
     final detail = workspace.detail.value;
-    if (!ready ||
+    if (!threadReady ||
         rpc == null ||
         _subscription == null ||
         loadingHistory ||
@@ -860,13 +1111,17 @@ class Connection extends ChangeNotifier {
     final generation = _generation;
     final rpc = _rpc!;
     final existingDetail = allowResume ? workspace.detail.value : null;
-    final resumeEpoch =
-        existingDetail?.epoch ?? workspace.config.value?.workspaceEpoch;
+    final resumeEpoch = existingDetail?.epoch;
     final canResume =
         existingDetail != null &&
         existingDetail.threadId == id &&
-        (existingDetail.epoch != null ||
-            workspace.config.value?.supportsThreadDelta == true);
+        existingDetail.projectId ==
+            workspace.directory.value?.threads[id]?.projectId &&
+        resumeEpoch != null &&
+        resumeEpoch.isNotEmpty;
+    _detailSyncing = true;
+    var needsSnapshot = !canResume;
+    _record('thread.baseline', canResume ? 'delta' : 'snapshot');
     late final String sub;
     bool valid() =>
         _active(generation) && _subscription == sub && threadId == id;
@@ -927,7 +1182,18 @@ class Connection extends ChangeNotifier {
       Topic.thread,
       (event) {
         if (!valid()) return;
+        if (event is Synchronized) {
+          _detailSyncing = false;
+          final detail = workspace.detail.value;
+          if (canResume && detail != null && pendingSends.isNotEmpty) {
+            unawaited(_reconcilePendingSendsWithTranscript(detail));
+          }
+          _reportRecovery();
+          notifyListeners();
+          return;
+        }
         if (event is SnapshotRequired) {
+          if (needsSnapshot) throw const IceError('缺少会话快照，请重新加载');
           _resubscribeThread('snapshot_required');
           return;
         }
@@ -938,12 +1204,14 @@ class Connection extends ChangeNotifier {
             throw const IceError('会话身份不一致，请返回目录');
           }
           final previous = workspace.detail.value;
-          if (_applyDetailSnapshot(event)) {
+          if (_applyDetailSnapshot(event, replaceBaseline: needsSnapshot)) {
+            needsSnapshot = false;
             applyActiveTranscript(event, previous);
           }
           return;
         }
         if (event is ThreadDelta) {
+          if (needsSnapshot) throw const IceError('缺少会话快照，请重新加载');
           final previous = workspace.detail.value;
           final outcome = workspace.applyDetailDelta(event);
           if (outcome == DeltaOutcome.resyncRequired) {
@@ -964,11 +1232,16 @@ class Connection extends ChangeNotifier {
       },
       (error) {
         if (!valid()) return;
+        _detailSyncing = false;
         _subscription = null;
         _clearPendingRun();
         _resetHistory();
         detailError = error.message;
         workspace.detail.value = null;
+        if (_recovery != null) {
+          _record('recovery.detail', 'failed');
+          _recovery = null;
+        }
         notifyListeners();
       },
       threadId: id,
@@ -984,6 +1257,7 @@ class Connection extends ChangeNotifier {
   }
 
   void _clearThread() {
+    _detailSyncing = false;
     if (_subscription != null) _rpc?.cancel(_subscription!);
     _clearPendingRun();
     _resetHistory();
@@ -1005,59 +1279,199 @@ class Connection extends ChangeNotifier {
   /// Short focus loss (file picker, camera scanner, system permission modal):
   /// flush drafts immediately without tearing down WebSocket or workspace.
   void onAppInactive() {
+    _record('lifecycle.inactive', 'ok');
     unawaited(_flushAllDraftsNow());
   }
 
-  /// Called by `AppLifecycleListener.onHide` / `onPause` in UI runtime with
-  /// grace window so brief app switches (<12s) don't blank the screen.
+  /// Both deadlines start on the first transition out of view. Only the live
+  /// transport gets a grace period. Background reconnects are never scheduled.
   void scheduleBackgroundPause() {
+    if (_disposed || _background) return;
+    _backgroundSince = DateTime.now();
+    _lifecycle++;
+    _recovery = null;
+    _viewLocked = true;
+    _idleEvicted = false;
+    _checkingLiveConnection = false;
+    _resumeTimer?.cancel();
+    _record('lifecycle.background', 'started');
     unawaited(_flushAllDraftsNow());
-    if (_background || _backgroundTimer != null) return;
-    if (backgroundGrace <= Duration.zero) {
-      pause();
-      return;
+    if (_retry?.isActive == true) {
+      _retry?.cancel();
+      _record('retry.background_suppressed', 'cancelled');
     }
-    _backgroundTimer = Timer(backgroundGrace, () {
-      _backgroundTimer = null;
-      pause();
-    });
+    _backgroundTimer = Timer(backgroundGrace, _backgroundDeadline);
+    _idleTimer = Timer(maxIdle, _evictIdleWorkspace);
+    if (phase == Phase.retrying) _releaseBackgroundConnection();
+    if (backgroundGrace <= Duration.zero) _backgroundDeadline();
+    notifyListeners();
   }
 
-  /// Immediate pause (releases live connection and unverified workspace memory
-  /// while keeping navigation & scroll state for foreground resume).
+  /// Explicit suspension (e.g. when transport must be released immediately).
   void pause() {
+    scheduleBackgroundPause();
+    _releaseBackgroundConnection();
+  }
+
+  void _backgroundDeadline() {
+    if (!_background || current == null || phase == Phase.paused) return;
+    if (_rpc != null || _gateway != null) {
+      _record(
+        'ws.background_deadline',
+        'ok',
+        elapsedMs: backgroundGrace.inMilliseconds,
+      );
+    }
+    _releaseBackgroundConnection();
+  }
+
+  void _releaseBackgroundConnection() {
     _backgroundTimer?.cancel();
-    _backgroundTimer = null;
-    if (_background) return;
-    unawaited(_flushAllDraftsNow());
-    _background = true;
-    if (current == null) return;
+    if (current == null || phase == Phase.paused) return;
     _switching = false;
-    _reset();
+    _markInterruptedSends();
+    _reset(preserveWorkspace: true);
     _set(Phase.paused);
   }
 
-  void resume() {
-    if (_backgroundTimer != null) {
-      _backgroundTimer!.cancel();
-      _backgroundTimer = null;
-      // Short background trip (< grace): probe active RPC quietly.
-      final rpc = _rpc;
-      if (ready && rpc != null && !rpc.isClosed) {
-        unawaited(
-          rpc.probe().catchError((_) {
-            if (!_disposed && current != null) {
-              unawaited(_connect(preserveCurrentView: true));
-            }
-            return null;
-          }),
-        );
-      }
+  void _evictIdleWorkspace() {
+    if (!_background || _idleEvicted || _disposed) return;
+    _releaseBackgroundConnection();
+    _idleEvicted = true;
+    _clearImages();
+    workspace.clear();
+    _record('cache.expired', 'expired', elapsedMs: maxIdle.inMilliseconds);
+    notifyListeners();
+  }
+
+  void onMemoryPressure() {
+    if (_disposed) return;
+    final hadImages = assetCache.entryCount > 0;
+    _clearImages();
+    _record('cache.memory_pressure', 'ok');
+    if (_background && !hadImages && !_idleEvicted) {
+      // Never discard a baseline while its stream can still deliver deltas.
+      _releaseBackgroundConnection();
+      workspace.clear();
+      _idleEvicted = true;
+      _record('cache.workspace_reclaimed', 'ok');
+    }
+    notifyListeners();
+  }
+
+  /// Android supplies elapsed time including deep sleep. Timers may not have
+  /// fired at all when the system freezes a cached process.
+  void resume({Duration? elapsed}) {
+    final since = _backgroundSince;
+    if (_disposed || since == null) return;
+    final away = elapsed ?? DateTime.now().difference(since);
+    _backgroundTimer?.cancel();
+    _idleTimer?.cancel();
+    if (away >= backgroundGrace) _backgroundDeadline();
+    if (away >= maxIdle) _evictIdleWorkspace();
+    _backgroundSince = null;
+    _record('lifecycle.resume', 'ok', elapsedMs: away.inMilliseconds);
+    final key = current;
+    if (key == null) {
+      _viewLocked = false;
       return;
     }
-    if (!_background) return;
-    _background = false;
-    if (current != null) unawaited(_connect());
+    final expiresAt = grant?.credential.expiresAt;
+    if (expiresAt != null && !expiresAt.isAfter(DateTime.now())) {
+      _expired(key);
+      return;
+    }
+    _recovery = Stopwatch()..start();
+    _record('recovery.started', 'started');
+    if (phase == Phase.ready && _rpc?.isClosed == false) {
+      _checkLiveConnection();
+    } else if (phase == Phase.connecting || phase == Phase.syncing) {
+      // Give a still-progressing attempt a short chance to finish. A single
+      // replacement gets the normal connection deadline and retry policy.
+      final generation = _generation;
+      _resumeTimer = Timer(probeTimeout, () {
+        if (!_active(generation) || _background || phase == Phase.ready) return;
+        _record('recovery.stalled', 'timeout');
+        unawaited(_connect(preserveCurrentView: true));
+      });
+    } else {
+      unawaited(_connect(preserveCurrentView: !_idleEvicted));
+    }
+  }
+
+  void _checkLiveConnection() {
+    final rpc = _rpc;
+    final key = current;
+    final gateway = _gateway;
+    if (_checkingLiveConnection ||
+        rpc == null ||
+        gateway == null ||
+        key == null) {
+      return;
+    }
+    _checkingLiveConnection = true;
+    _resumeTimer?.cancel();
+    final generation = _generation;
+    final lifecycle = _lifecycle;
+    bool valid() =>
+        _active(generation) && lifecycle == _lifecycle && !_background;
+
+    var stage = 'auth.verify';
+    Future<void> check() async {
+      final verified = await _stage('auth.verify', () => gateway.verify(key));
+      if (!valid()) return;
+      final previousRevision = _privacyRevision;
+      _acceptGrant(verified);
+      if (!verified.canRead || previousRevision != _privacyRevision) {
+        throw const IceError('权限已变化，请重新同步');
+      }
+      stage = 'environment.list';
+      final list = await _stage(stage, () => gateway.environments(key));
+      if (!valid()) return;
+      if (list.active != environments?.active) {
+        _record('environment.active', 'changed');
+        _forgetProtectedView();
+        throw const IceError('活动环境已变化');
+      }
+      if (!list.selected.online) throw const IceError('所选环境已离线');
+      stage = 'environment.verify';
+      await _stage(stage, () => gateway.describe(key, list.active));
+      if (!valid()) return;
+      stage = 'ws.probe';
+      await rpc.probe(timeout: probeTimeout);
+      if (!valid()) return;
+      environments = list;
+      _checkingLiveConnection = false;
+      _viewLocked = false;
+      _record('cache.workspace', 'hit');
+      if (threadId != null &&
+          _subscription == null &&
+          detailError == null &&
+          ready) {
+        _subscribeThread(allowResume: true);
+      }
+      _reportRecovery();
+      notifyListeners();
+    }
+
+    unawaited(
+      check().timeout(probeTimeout).catchError((Object error) {
+        if (!valid()) return;
+        final failure = _error(error);
+        if (stage == 'ws.probe' || error is TimeoutException) {
+          _record('${stage}_failed', _failureReason(failure));
+        }
+        if (failure.status == 401 &&
+            (stage == 'auth.verify' || stage == 'environment.list')) {
+          _expired(key);
+          return;
+        }
+        if (failure.status == 401 || failure.status == 403) {
+          _forgetProtectedView();
+        }
+        unawaited(_connect(preserveCurrentView: true));
+      }),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1135,7 +1549,7 @@ class Connection extends ChangeNotifier {
   }
 
   Future<void> clearTemporaryCaches() async {
-    assetCache.clear();
+    _clearImages();
     notifyListeners();
   }
 
@@ -1253,6 +1667,9 @@ class Connection extends ChangeNotifier {
     if (bytes == null || bytes.isEmpty) {
       throw const IceError('无法读取本地附件内容，请重新选择文件');
     }
+    if (!_active(gen) || !canOperate) {
+      throw const IceError('连接已变化，请重新确认上传');
+    }
 
     void patchItem(
       DraftAttachmentHandle Function(DraftAttachmentHandle) updater,
@@ -1363,6 +1780,7 @@ class Connection extends ChangeNotifier {
   Future<void> _reconcilePendingSendsWithTranscript(
     Transcript transcript,
   ) async {
+    final generation = _generation;
     final connId = current?.id;
     final envId = environments?.active;
     if (connId == null || envId == null) return;
@@ -1385,6 +1803,7 @@ class Connection extends ChangeNotifier {
           threadId: record.threadId,
           messageId: record.messageId,
         );
+        if (!_active(generation)) return;
         final currentDraft = drafts[record.draftKey];
         if (currentDraft != null &&
             currentDraft.revision <= record.draftRevision) {
@@ -1394,6 +1813,7 @@ class Connection extends ChangeNotifier {
             environmentId: envId,
             draftKey: record.draftKey,
           );
+          if (!_active(generation)) return;
         }
         changed = true;
       }
@@ -1437,7 +1857,7 @@ class Connection extends ChangeNotifier {
     final rpc = _rpc;
     final cipherKey = _cipherKey;
     final gen = _generation;
-    if (!canOperate ||
+    if (!canOperateThread ||
         key == null ||
         envId == null ||
         rpc == null ||
@@ -1472,7 +1892,9 @@ class Connection extends ChangeNotifier {
         );
       }
     }
-    if (!_active(gen)) throw const IceError('环境已切换，取消发送');
+    if (!_active(gen) || !canOperateThread) {
+      throw const IceError('会话已变化，取消发送');
+    }
 
     final latest = workspace.detail.value;
     if (threadId != targetThreadId ||
@@ -1499,14 +1921,13 @@ class Connection extends ChangeNotifier {
       dispatchKind = 'start_immediately';
     }
 
-    final frozenDraft = draftFor(draftKey);
     var record = PendingSendRecord(
       connectionId: key.id,
       environmentId: envId,
       threadId: targetThreadId,
       messageId: messageId,
       draftKey: draftKey,
-      draftRevision: frozenDraft.revision,
+      draftRevision: snapshotDraft.revision,
       phase: PendingSendPhase.prepared,
       text: text,
       attachments: uploadedRefs,
@@ -1519,7 +1940,30 @@ class Connection extends ChangeNotifier {
     }
     pendingSends.add(record);
     notifyListeners();
+    // Local storage can yield to a pause, a different thread or a new turn.
+    // A command that never reached the wire must not be reported as uncertain.
+    Future<void> cancelBeforeDispatch() async {
+      if (current?.id == key.id && environments?.active == envId) {
+        pendingSends.removeWhere((r) => r.messageId == messageId);
+        if (!_disposed) notifyListeners();
+      }
+      await _store.deletePendingSend(
+        connectionId: key.id,
+        environmentId: envId,
+        threadId: targetThreadId,
+        messageId: messageId,
+      );
+      throw const IceError('会话已变化，消息保留在原会话草稿中');
+    }
+
+    bool canDispatch() =>
+        _active(gen) &&
+        canOperateThread &&
+        threadId == targetThreadId &&
+        workspace.detail.value?.activeRun?.id == activeRun?.id;
+
     await _store.savePendingSend(record: record, cipherKey: cipherKey);
+    if (!canDispatch()) return cancelBeforeDispatch();
 
     // Move to in_flight right before writing to network
     record = record.copyWith(
@@ -1528,6 +1972,7 @@ class Connection extends ChangeNotifier {
     );
     _replacePendingRecord(record);
     await _store.savePendingSend(record: record, cipherKey: cipherKey);
+    if (!canDispatch()) return cancelBeforeDispatch();
 
     try {
       await rpc.dispatchCommand({
@@ -1551,9 +1996,11 @@ class Connection extends ChangeNotifier {
           draftKey: draftKey,
         );
       }
+      if (!_active(gen)) return;
       final latestDetail = workspace.detail.value;
       if (latestDetail != null && latestDetail.threadId == targetThreadId) {
         await _reconcilePendingSendsWithTranscript(latestDetail);
+        if (!_active(gen)) return;
       }
       // Remove in_flight record once RPC explicitly succeeded
       pendingSends.removeWhere(
@@ -1565,8 +2012,9 @@ class Connection extends ChangeNotifier {
         threadId: targetThreadId,
         messageId: messageId,
       );
-      notifyListeners();
+      if (_active(gen)) notifyListeners();
     } on TimeoutException {
+      if (!_active(gen)) rethrow;
       await _markRecordPhase(
         record,
         PendingSendPhase.uncertain,
@@ -1574,6 +2022,7 @@ class Connection extends ChangeNotifier {
       );
       rethrow;
     } on IceError catch (error) {
+      if (!_active(gen)) rethrow;
       if (error.retry) {
         await _markRecordPhase(
           record,
@@ -1647,9 +2096,15 @@ class Connection extends ChangeNotifier {
   /// Restores an uncertain or rejected send back into the composer draft
   /// (assigning a new messageId on the next send).
   Future<void> recoverPendingSendToDraft(PendingSendRecord record) async {
+    final generation = _generation;
     final connId = current?.id;
     final envId = environments?.active;
-    if (connId == null || envId == null) return;
+    if (connId == null ||
+        envId == null ||
+        connId != record.connectionId ||
+        envId != record.environmentId) {
+      return;
+    }
     pendingSends.removeWhere(
       (r) => r.threadId == record.threadId && r.messageId == record.messageId,
     );
@@ -1659,6 +2114,7 @@ class Connection extends ChangeNotifier {
       threadId: record.threadId,
       messageId: record.messageId,
     );
+    if (!_active(generation)) return;
     final existing = draftFor(record.draftKey);
     if (existing.text.trim().isEmpty) {
       updateDraft(
@@ -1724,7 +2180,9 @@ class Connection extends ChangeNotifier {
         );
       }
     }
-    if (!_active(gen)) throw const IceError('环境已切换，取消创建');
+    if (!_active(gen) || !canOperate) {
+      throw const IceError('环境已切换，取消创建');
+    }
 
     final newThreadId = generateUuidV4();
     final initialMsgId = generateUuidV4();
@@ -1751,6 +2209,7 @@ class Connection extends ChangeNotifier {
         environmentId: envId,
         draftKey: draftKey,
       );
+      if (!_active(gen)) return createdId;
       // Ensure directory knows about the thread or apply returned projection
       if (res['projection'] is Json) {
         final shell = workspace.directory.value;
@@ -1760,6 +2219,8 @@ class Connection extends ChangeNotifier {
             if (_active(gen)) workspace.applyShell(refreshedShell);
           } catch (_) {}
         }
+        if (!_active(gen)) return createdId;
+        _clearThread();
         threadId = createdId;
         _threadEnvironment = envId;
         _applyDetailSnapshot(
@@ -1776,6 +2237,7 @@ class Connection extends ChangeNotifier {
       notifyListeners();
       return createdId;
     } on TimeoutException {
+      if (!_active(gen)) rethrow;
       // Verify via Shell HTTP snapshot before reporting failure so we never
       // duplicate the thread or initial message!
       try {
@@ -1789,6 +2251,7 @@ class Connection extends ChangeNotifier {
               environmentId: envId,
               draftKey: draftKey,
             );
+            if (!_active(gen)) return newThreadId;
             openThread(newThreadId);
             _expectRun(newThreadId, initialMsgId);
             notifyListeners();
@@ -1846,7 +2309,7 @@ class Connection extends ChangeNotifier {
     }
     final rpc = _rpc;
     final gen = _generation;
-    if (!canOperate || rpc == null) {
+    if (!canOperateThread || rpc == null) {
       throw const IceError('当前连接为只读或离线，无法提交审批');
     }
     if (respondingRequestIds.contains(requestId)) return;
@@ -1885,7 +2348,7 @@ class Connection extends ChangeNotifier {
   }) async {
     final rpc = _rpc;
     final gen = _generation;
-    if (!canOperate || rpc == null) {
+    if (!canOperateThread || rpc == null) {
       throw const IceError('当前连接为只读或离线，无法提交回答');
     }
     if (respondingRequestIds.contains(requestId)) return;
@@ -1951,7 +2414,7 @@ class Connection extends ChangeNotifier {
   }) async {
     final rpc = _rpc;
     final gen = _generation;
-    if (!canOperate || rpc == null) {
+    if (!canOperateThread || threadId != targetThreadId || rpc == null) {
       throw const IceError('当前连接无停止会话权限');
     }
     if (stoppingRunIds.contains(runId)) return;
@@ -1988,7 +2451,9 @@ class Connection extends ChangeNotifier {
     required String targetThreadId,
     required String runId,
   }) async {
-    if (!canOperate || _rpc == null) throw const IceError('当前连接无权限操作队列');
+    if (!canOperateThread || threadId != targetThreadId || _rpc == null) {
+      throw const IceError('当前连接无权限操作队列');
+    }
     _requireQueuedRun(targetThreadId, runId);
     await _rpc!.dispatchCommand({
       'type': 'queued-run.cancel',
@@ -2001,7 +2466,9 @@ class Connection extends ChangeNotifier {
     required String targetThreadId,
     required String runId,
   }) async {
-    if (!canOperate || _rpc == null) throw const IceError('当前连接无权限启动队列');
+    if (!canOperateThread || threadId != targetThreadId || _rpc == null) {
+      throw const IceError('当前连接无权限启动队列');
+    }
     if (_requireQueuedRun(targetThreadId, runId).activeRun != null) {
       throw const IceError('当前已有运行中的轮次');
     }
@@ -2019,7 +2486,9 @@ class Connection extends ChangeNotifier {
     List<AttachmentRef>? attachments,
     Object? context,
   }) async {
-    if (!canOperate || _rpc == null) throw const IceError('当前连接无权限编辑排队消息');
+    if (!canOperateThread || threadId != targetThreadId || _rpc == null) {
+      throw const IceError('当前连接无权限编辑排队消息');
+    }
     final detail = _requireQueuedRun(targetThreadId, runId);
     final run = detail.runsById[runId]!;
     if (detail.messages[run.userMessageId]?.isEditableUserQueueMessage !=
@@ -2042,7 +2511,9 @@ class Connection extends ChangeNotifier {
     required String queuedRunId,
     required String targetRunId,
   }) async {
-    if (!canOperate || _rpc == null) throw const IceError('当前连接无权限插入当前轮');
+    if (!canOperateThread || threadId != targetThreadId || _rpc == null) {
+      throw const IceError('当前连接无权限插入当前轮');
+    }
     final detail = _requireQueuedRun(targetThreadId, queuedRunId);
     if (!detail.canPromoteToSteer(detail.runsById[queuedRunId]!, targetRunId)) {
       throw const IceError('目标轮次已变化或不支持插入，请重新打开队列');
@@ -2059,7 +2530,9 @@ class Connection extends ChangeNotifier {
     required String targetThreadId,
     required String runId,
   }) async {
-    if (!canOperate || _rpc == null) throw const IceError('当前连接无权限重试发送');
+    if (!canOperateThread || threadId != targetThreadId || _rpc == null) {
+      throw const IceError('当前连接无权限重试发送');
+    }
     await _rpc!.dispatchCommand({
       'type': 'message.retry-unsent',
       'threadId': targetThreadId,
@@ -2110,15 +2583,92 @@ class Connection extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<List<ProviderCatalogInfo>> refreshProviders() async {
+  // server.refreshProviders re-probes every provider and mutates the shared
+  // catalog, even with fresh=false. Mobile only reads the host's last report.
+  Future<void> syncProviderCatalog() async {
     final rpc = _rpc;
     final gen = _generation;
-    if (!ready || rpc == null) throw const IceError('尚未连接到服务器');
-    final providers = await rpc.refreshProviders(fresh: true);
-    if (_active(gen) && providers.isNotEmpty) {
-      workspace.applyProviderStatuses(providers);
+    final environmentId = environments?.active;
+    final before = workspace.config.value;
+    if (!ready || rpc == null || environmentId == null || before == null) {
+      throw const IceError('尚未连接到服务器');
     }
-    return providers;
+    final config = await rpc.getConfig();
+    // A newer subscription snapshot always wins over an in-flight query.
+    if (!_active(gen) || !identical(before, workspace.config.value)) return;
+    checkEnvironment(config.environment, environmentId);
+    if (config.providers.isEmpty && before.providers.isNotEmpty) {
+      throw const IceError('主机未返回模型目录');
+    }
+    workspace.applyProviderStatuses(config.providers);
+  }
+
+  bool canQueryQuota(String instanceId) {
+    if (!ready || grant?.permissions.contains('providers:manage') != true) {
+      return false;
+    }
+    final config = workspace.config.value;
+    final provider = config?.providers
+        .where((item) => item.instanceId == instanceId)
+        .firstOrNull;
+    if (provider == null ||
+        provider.driver != 'antigravity' ||
+        !provider.enabled) {
+      return false;
+    }
+    final instances = config?.settings['providerInstances'];
+    final instance = instances is Json ? instances[instanceId] : null;
+    final settings = instance is Json ? instance['config'] : null;
+    return settings is Json && settings['authMethod'] == 'oauth-personal';
+  }
+
+  bool queryingQuota(String instanceId) => _quotaQueries.contains(instanceId);
+
+  Future<bool> queryAntigravityQuota(String instanceId) async {
+    final rpc = _rpc;
+    if (rpc == null || !canQueryQuota(instanceId)) {
+      throw const IceError('当前连接无法查询此实例的额度');
+    }
+    if (!_quotaQueries.add(instanceId)) throw const IceError('正在查询额度');
+    final gen = _generation;
+    final config = workspace.config;
+    DateTime? checkedAt() => config.value?.providers
+        .where((item) => item.instanceId == instanceId)
+        .firstOrNull
+        ?.usageCheckedAt;
+    final before = checkedAt();
+    final updated = Completer<bool>();
+    void observe() {
+      if (updated.isCompleted) return;
+      if (!_active(gen)) {
+        updated.complete(false);
+        return;
+      }
+      final current = checkedAt();
+      if (current != null && current != before) updated.complete(true);
+    }
+
+    // The RPC acknowledges the action. The quota itself arrives separately
+    // on subscribeServerConfig, possibly before the acknowledgement.
+    config.addListener(observe);
+    notifyListeners();
+    try {
+      await rpc.request('server.antigravityAction', {
+        'instanceId': instanceId,
+        'action': {'operation': 'refreshQuota'},
+      }, timeout: const Duration(seconds: 45));
+      if (!_active(gen)) return false;
+      return await updated.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => false,
+      );
+    } finally {
+      config.removeListener(observe);
+      if (_active(gen)) {
+        _quotaQueries.remove(instanceId);
+        notifyListeners();
+      }
+    }
   }
 
   Future<List<ThreadSearchMatch>> searchRemoteThreads(
@@ -2218,28 +2768,6 @@ class Connection extends ChangeNotifier {
     );
     if (!_active(gen)) throw const IceError('环境已切换');
     return res;
-  }
-
-  /// Refreshes live provider catalogs from the paired host (`server.refreshProviders`).
-  Future<List<ProviderCatalogInfo>> refreshProviderCatalogs({
-    String? instanceId,
-    bool fresh = true,
-  }) async {
-    final rpc = _rpc;
-    final gen = _generation;
-    if (!ready || rpc == null) {
-      throw const IceError('主机环境未连接，无法刷新 Provider 状态');
-    }
-    final providers = await rpc.refreshProviders(
-      instanceId: instanceId,
-      fresh: fresh,
-    );
-    if (!_active(gen)) return const [];
-    if (providers.isNotEmpty) {
-      workspace.applyProviderStatuses(providers);
-      if (!_disposed) notifyListeners();
-    }
-    return providers;
   }
 
   /// Fetches the full archived threads snapshot (`orchestration.getArchivedShellSnapshot`),
@@ -2363,6 +2891,7 @@ class Connection extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _backgroundTimer?.cancel();
+    _idleTimer?.cancel();
     for (final timer in _draftDebounce.values) {
       timer.cancel();
     }

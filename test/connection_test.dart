@@ -154,8 +154,10 @@ void main() {
     space.includeOlder = true;
     space.collapsedProjects.add('p1');
     connection.pause();
+    expect(space.detail.value?.threadId, 't3');
+    expect(connection.threadReady, isFalse);
     connection.resume();
-    await until(() => space.detail.value?.threadId == 't3');
+    await until(() => connection.threadReady);
     expect(space.position('t3'), 260);
     expect(space.includeOlder, isTrue);
     expect(space.collapsedProjects, {'p1'});
@@ -165,7 +167,7 @@ void main() {
     expect(space.collapsedProjects, isEmpty);
   });
 
-  test('前后台 10 次、稳定连接后断网恢复 10 次，撤销后清理凭据、缓存、连接', () async {
+  test('前后台 20 次、稳定连接后断网恢复 10 次，撤销后清理凭据、缓存、连接', () async {
     connection.dispose();
     connection = Connection(
       vault,
@@ -174,22 +176,24 @@ void main() {
     );
     await pair();
     connection.openThread('t0');
-    await until(() => connection.workspace.detail.value != null);
-    for (var i = 0; i < 10; i++) {
+    await until(() => connection.threadReady);
+    for (var i = 0; i < 20; i++) {
+      final snapshot = connection.workspace.detail.value;
       connection.pause();
       expect(connection.subscriptions, 0);
+      expect(connection.workspace.detail.value, same(snapshot));
       connection.resume();
       connection.resume();
-      await until(() => connection.workspace.detail.value != null);
+      await until(() => connection.threadReady);
       expect(connection.subscriptions, 3);
     }
-    expect(host.connects, 11);
+    expect(host.connects, 21);
     for (var i = 0; i < 10; i++) {
       await host.disconnect();
       await until(
         () =>
-            host.connects == 12 + i &&
-            connection.workspace.detail.value != null &&
+            host.connects == 22 + i &&
+            connection.threadReady &&
             connection.attempts == 0,
       );
       expect(connection.subscriptions, 3);

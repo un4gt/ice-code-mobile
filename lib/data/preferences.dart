@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -50,6 +52,7 @@ class AppPreferences extends ChangeNotifier {
   static const _kAutoSettleDays = 'ice.pref.autoSettleDays';
   static const _kDefaultModelSlug = 'ice.pref.defaultModelSlug';
   static const _kFallbackModelSlug = 'ice.pref.fallbackModelSlug';
+  static const _kModelOverrides = 'ice.pref.modelOverrides';
   static const _kDefaultRuntimeMode = 'ice.pref.defaultRuntimeMode';
   static const _kDefaultReasoningEffort = 'ice.pref.defaultReasoningEffort';
 
@@ -93,6 +96,7 @@ class AppPreferences extends ChangeNotifier {
   int _autoSettleDays = 7;
   String _defaultModelSlug = '';
   String _fallbackModelSlug = '';
+  final _modelOverrides = <String, bool>{};
   String _defaultRuntimeMode = 'approval-required';
   String _defaultReasoningEffort = 'high';
 
@@ -137,6 +141,19 @@ class AppPreferences extends ChangeNotifier {
   int get autoSettleDays => _autoSettleDays;
   String get defaultModelSlug => _defaultModelSlug;
   String get fallbackModelSlug => _fallbackModelSlug;
+  bool? modelOverride(String key) => _modelOverrides[key];
+
+  Future<void> setModelOverride(String key, bool? value) async {
+    if (_modelOverrides[key] == value) return;
+    if (value == null) {
+      _modelOverrides.remove(key);
+    } else {
+      _modelOverrides[key] = value;
+    }
+    notifyListeners();
+    await _saveString(_kModelOverrides, jsonEncode(_modelOverrides));
+  }
+
   String get defaultRuntimeMode => _defaultRuntimeMode;
   String get defaultReasoningEffort => _defaultReasoningEffort;
 
@@ -203,6 +220,19 @@ class AppPreferences extends ChangeNotifier {
       _autoSettleDays = (prefs.getInt(_kAutoSettleDays) ?? 7).clamp(1, 90);
       _defaultModelSlug = prefs.getString(_kDefaultModelSlug) ?? '';
       _fallbackModelSlug = prefs.getString(_kFallbackModelSlug) ?? '';
+      try {
+        final overrides = jsonDecode(prefs.getString(_kModelOverrides) ?? '{}');
+        if (overrides is Map<String, dynamic>) {
+          _modelOverrides
+            ..clear()
+            ..addAll({
+              for (final entry in overrides.entries)
+                if (entry.value is bool) entry.key: entry.value as bool,
+            });
+        }
+      } on FormatException {
+        _modelOverrides.clear();
+      }
       _defaultRuntimeMode =
           prefs.getString(_kDefaultRuntimeMode) ?? 'approval-required';
       _defaultReasoningEffort =

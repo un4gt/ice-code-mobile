@@ -167,10 +167,10 @@ enum SettingsCategory {
     ],
     SettingsCategory.providers => const [
       _ChildKeywordEntry(
-        en: 'Provider status & models',
-        zh: '已配置 Provider 状态与模型列表',
+        en: 'Provider status, quota & models',
+        zh: 'Provider 状态、额度与模型管理',
         keywords:
-            'provider codex antigravity claude pi cursor opencode model title 模型提供方 标题生成',
+            'provider codex antigravity claude pi cursor opencode model title quota fast hidden 模型提供方 标题生成 额度 隐藏模型 速度',
       ),
     ],
     SettingsCategory.threads => const [
