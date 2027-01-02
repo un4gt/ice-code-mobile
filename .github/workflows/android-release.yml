@@ -297,3 +297,26 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --notes '多数安卓手机和平板请选择 arm64-v8a，32 位 ARM 设备请选择 armeabi-v7a，x86_64 模拟器请选择 x86_64。' \
             --title "ICE Code Mobile $GITHUB_REF_NAME" "${flags[@]}"
+
+      - name: Notify ice-code.dev release feed
+        if: success()
+        shell: bash
+        env:
+          RELEASE_WEBHOOK_SECRET: ${{ secrets.RELEASE_WEBHOOK_SECRET }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_WEBHOOK_SECRET:-}" ]]; then
+            echo "::warning::RELEASE_WEBHOOK_SECRET is not configured; skipping ice-code.dev refresh."
+            exit 0
+          fi
+          payload=$(jq -nc \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg tag "$GITHUB_REF_NAME" \
+            '{repo: $repo, product: "android", source: "github", tag: $tag}')
+          if ! curl -fsS --retry 3 --retry-all-errors --max-time 20 \
+            -X POST https://ice-code.dev/api/releases/refresh \
+            -H "Authorization: Bearer $RELEASE_WEBHOOK_SECRET" \
+            -H "Content-Type: application/json" \
+            -d "$payload"; then
+            echo "::warning::Failed to notify ice-code.dev; edge cache will self-refresh automatically."
+          fi
